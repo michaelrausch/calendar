@@ -1,0 +1,8 @@
+/target
+/config.toml
+/web/node_modules
+/web/build
+/web/.svelte-kit
+/.claude/settings.local.json
+/web/test-results
+/web/playwright-report

@@ -1,0 +1,39 @@
+# Copy to config.toml. Any value can be overridden by an environment variable
+# CALENDAR__<SECTION>__<KEY>, e.g. CALENDAR__OIDC__CLIENT_SECRET.
+# Config file path: CALENDAR_CONFIG (default ./config.toml).
+
+listen = "127.0.0.1:8080"
+# The URL you open in the browser. The OIDC redirect URI is <public_url>/auth/callback.
+# Cookies are marked Secure when this is https.
+public_url = "http://localhost:8080"
+# IANA time zone everything is shown and written in.
+timezone = "Pacific/Auckland"
+
+[radicale]
+url = "http://127.0.0.1:5232"
+username = "dev"
+password = "dev"
+# password_file = "/run/secrets/radicale"   # alternative to password
+
+[oidc]
+# PocketID base URL (the issuer in /.well-known/openid-configuration).
+issuer = "https://id.example.com"
+client_id = "replace-me"
+client_secret_file = "/run/secrets/oidc"    # or client_secret = "..."
+# Who may log in. Set at least one. A denied login logs the sub/email it saw.
+allowed_subject = ""
+# allowed_email = "you@example.com"         # only matches if email_verified is true
+
+# Optional: where you are, so the theme follows real sunrise/sunset
+# (dawn, day, dusk, night) and the Today view shows the weather (Open-Meteo).
+# Without it: sunrise 6:30, sunset 19:30, no weather.
+# [location]
+# latitude = -41.29
+# longitude = 174.78
+
+# Optional: quick links on the Today view, in order; keys 1–9 open them there.
+# color (#rrggbb) is optional.
+# [[shortcut]]
+# name = "Mail"
+# url = "https://mail.example.com/"
+# color = "#6d4aff"

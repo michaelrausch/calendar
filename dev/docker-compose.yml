@@ -1,0 +1,14 @@
+# Local Radicale for development. Login: dev / dev
+services:
+  radicale:
+    image: tomsquest/docker-radicale:latest
+    ports:
+      - "127.0.0.1:5232:5232"
+    volumes:
+      - ./radicale/config:/config/config:ro
+      - ./radicale/users:/config/users:ro
+      - radicale-data:/data
+    restart: unless-stopped
+
+volumes:
+  radicale-data:

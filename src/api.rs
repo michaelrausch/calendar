@@ -1,0 +1,195 @@
+use axum::{
+    Extension, Json, Router,
+    extract::{Query, State},
+    routing::get,
+};
+use chrono::{TimeDelta, Utc};
+use futures::future::try_join_all;
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    auth::User,
+    caldav::{Calendar, CalendarObject, Component},
+    error::AppError,
+    events::{self, Occurrence},
+    ical,
+    model::{Local, ObjectRef, Range},
+    state::AppState,
+    todos::{self, Todo},
+};
+
+/// Longest window `/api/events` will expand in one request.
+const MAX_RANGE_DAYS: i64 = 400;
+
+pub fn router() -> Router<AppState> {
+    Router::new()
+        .route("/me", get(me))
+        .route("/calendars", get(calendars))
+        .route("/events", get(list_events))
+        .route("/todos", get(list_todos))
+        .route("/weather", get(crate::weather::weather))
+        .merge(crate::write_api::router())
+}
+
+#[derive(Serialize)]
+struct Me {
+    name: Option<String>,
+    email: Option<String>,
+    timezone: String,
+    /// For sunrise/sunset in the UI.
+    location: Option<crate::config::Location>,
+    /// Quick links for the Today view.
+    shortcuts: Vec<crate::config::Shortcut>,
+}
+
+async fn me(State(state): State<AppState>, Extension(user): Extension<User>) -> Json<Me> {
+    Json(Me {
+        name: user.name,
+        email: user.email,
+        timezone: state.timezone.name().to_owned(),
+        location: state.location,
+        shortcuts: state.shortcuts.clone(),
+    })
+}
+
+async fn calendars(State(state): State<AppState>) -> Result<Json<Vec<Calendar>>, AppError> {
+    Ok(Json(state.caldav.list_calendars().await?))
+}
+
+#[derive(Deserialize)]
+struct EventsQuery {
+    /// Local time in the configured zone: `YYYY-MM-DD` or `YYYY-MM-DDTHH:MM[:SS]`.
+    start: String,
+    end: String,
+    /// Comma-separated calendar ids; default: every calendar that holds events.
+    calendars: Option<String>,
+}
+
+async fn list_events(
+    State(state): State<AppState>,
+    Query(q): Query<EventsQuery>,
+) -> Result<Json<Vec<Occurrence>>, AppError> {
+    let display = state.timezone;
+    let parse = |name: &str, v: &str| {
+        Local::parse(v).map(|l| l.instant(display)).ok_or_else(|| {
+            AppError::BadRequest(format!("{name} must be YYYY-MM-DD or YYYY-MM-DDTHH:MM"))
+        })
+    };
+    let range = Range {
+        start: parse("start", &q.start)?,
+        end: parse("end", &q.end)?,
+    };
+    if range.end <= range.start {
+        return Err(AppError::BadRequest("end must be after start".into()));
+    }
+    if range.end - range.start > TimeDelta::days(MAX_RANGE_DAYS) {
+        return Err(AppError::BadRequest(format!(
+            "range is limited to {MAX_RANGE_DAYS} days"
+        )));
+    }
+
+    // Ask the server with some slack (floating/all-day events are compared in
+    // UTC there), then filter precisely while expanding.
+    let padded = range.padded(TimeDelta::days(2), TimeDelta::days(2));
+    let utc = (
+        padded.start.with_timezone(&Utc),
+        padded.end.with_timezone(&Utc),
+    );
+    let fetched = fetch(&state, q.calendars, Component::Event, Some(utc)).await?;
+
+    let mut out: Vec<Occurrence> = Vec::new();
+    for (calendar, obj, cal) in parsed(&fetched) {
+        let r = ObjectRef {
+            calendar,
+            resource: &obj.resource,
+            etag: obj.etag.as_deref(),
+        };
+        out.extend(events::occurrences(&cal, r, display, &range));
+    }
+    out.sort_by(|a, b| a.sort_key.cmp(&b.sort_key).then_with(|| a.id.cmp(&b.id)));
+    Ok(Json(out))
+}
+
+#[derive(Deserialize, Default, PartialEq, Eq, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+enum StatusFilter {
+    #[default]
+    Open,
+    All,
+}
+
+#[derive(Deserialize)]
+struct TodosQuery {
+    calendars: Option<String>,
+    #[serde(default)]
+    status: StatusFilter,
+}
+
+async fn list_todos(
+    State(state): State<AppState>,
+    Query(q): Query<TodosQuery>,
+) -> Result<Json<Vec<Todo>>, AppError> {
+    let display = state.timezone;
+    let fetched = fetch(&state, q.calendars, Component::Todo, None).await?;
+    let mut out: Vec<Todo> = Vec::new();
+    for (calendar, obj, cal) in parsed(&fetched) {
+        let r = ObjectRef {
+            calendar,
+            resource: &obj.resource,
+            etag: obj.etag.as_deref(),
+        };
+        out.extend(
+            todos::todos(&cal, r, display)
+                .into_iter()
+                .filter(|t| q.status == StatusFilter::All || t.is_open()),
+        );
+    }
+    out.sort_by(|a, b| todos::compare(a, b, display));
+    Ok(Json(out))
+}
+
+/// Query the requested calendars (or all that support `component`) concurrently.
+async fn fetch(
+    state: &AppState,
+    calendars: Option<String>,
+    component: Component,
+    range: Option<(chrono::DateTime<Utc>, chrono::DateTime<Utc>)>,
+) -> Result<Vec<(String, Vec<CalendarObject>)>, AppError> {
+    let ids: Vec<String> = match calendars {
+        Some(list) => list
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect(),
+        None => state
+            .caldav
+            .list_calendars()
+            .await?
+            .into_iter()
+            .filter(|c| c.components.contains(&component))
+            .map(|c| c.id)
+            .collect(),
+    };
+    let results = try_join_all(
+        ids.iter()
+            .map(|id| state.caldav.query(id, component, range)),
+    )
+    .await?;
+    Ok(ids.into_iter().zip(results).collect())
+}
+
+/// Parse each fetched object, skipping (and logging) any that are malformed.
+fn parsed(
+    fetched: &[(String, Vec<CalendarObject>)],
+) -> impl Iterator<Item = (&str, &CalendarObject, ical::Component)> {
+    fetched.iter().flat_map(|(calendar, objects)| {
+        objects.iter().filter_map(move |obj| match ical::parse_calendar(&obj.data) {
+            Ok(cal) => Some((calendar.as_str(), obj, cal)),
+            Err(e) => {
+                tracing::warn!(calendar, resource = %obj.resource, error = %e, "skipping unparseable calendar object");
+                None
+            }
+        })
+    })
+}

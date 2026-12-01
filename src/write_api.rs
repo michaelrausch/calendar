@@ -1,0 +1,325 @@
+//! Creating, editing and deleting events and tasks.
+//!
+//! Every change to an existing item must carry the ETag the client last saw
+//! (`If-Match`); Radicale rejects the write if the item changed meanwhile and
+//! the client gets `409 Conflict`.
+
+use axum::{
+    Json, Router,
+    extract::{Path, State},
+    http::{HeaderMap, StatusCode, header},
+    routing::{patch, post},
+};
+use chrono::Utc;
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    caldav::Precondition,
+    edit::{self, EditError, EventFields, Times},
+    edit_todo::{self, Completion, TodoFields},
+    error::AppError,
+    ical::{self, Component},
+    model::Local,
+    state::AppState,
+};
+
+pub fn router() -> Router<AppState> {
+    Router::new()
+        .route("/events/{calendar}", post(create_event))
+        .route(
+            "/events/{calendar}/{resource}",
+            patch(update_event).delete(delete_item),
+        )
+        .route(
+            "/events/{calendar}/{resource}/share",
+            post(share_event).delete(unshare_event),
+        )
+        .route("/todos/{calendar}", post(create_todo))
+        .route(
+            "/todos/{calendar}/{resource}",
+            patch(update_todo).delete(delete_item),
+        )
+        .route("/todos/{calendar}/{resource}/complete", post(complete_todo))
+}
+
+/// Where an item lives after a write, and its new ETag when the server reported one.
+#[derive(Debug, Serialize)]
+struct Saved {
+    calendar: String,
+    resource: String,
+    uid: String,
+    etag: Option<String>,
+}
+
+// ---- events ----
+
+#[derive(Deserialize)]
+struct NewEvent {
+    #[serde(flatten)]
+    fields: EventFields,
+    start: String,
+    end: String,
+}
+
+async fn create_event(
+    State(state): State<AppState>,
+    Path(calendar): Path<String>,
+    Json(body): Json<NewEvent>,
+) -> Result<(StatusCode, Json<Saved>), AppError> {
+    let times = Times::parse_pair(Some(&body.start), Some(&body.end))?.expect("both given");
+    create(&state, calendar, |uid| {
+        edit::new_event(uid, &body.fields, times, state.timezone, Utc::now())
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+struct EventPatch {
+    #[serde(flatten)]
+    fields: EventFields,
+    start: Option<String>,
+    end: Option<String>,
+    /// Move the event to this calendar.
+    calendar: Option<String>,
+}
+
+async fn update_event(
+    State(state): State<AppState>,
+    Path((calendar, resource)): Path<(String, String)>,
+    headers: HeaderMap,
+    Json(body): Json<EventPatch>,
+) -> Result<Json<Saved>, AppError> {
+    let times = Times::parse_pair(body.start.as_deref(), body.end.as_deref())?;
+    let tz = state.timezone;
+    let (saved, ()) = modify(&state, calendar, resource, &headers, body.calendar, |cal| {
+        edit::edit_event(cal, &body.fields, times, tz, Utc::now())
+    })
+    .await?;
+    Ok(Json(saved))
+}
+
+#[derive(Serialize)]
+struct Shared {
+    #[serde(flatten)]
+    saved: Saved,
+    /// Path of the public page, e.g. `/e/personal/abc/0123…`.
+    url: String,
+}
+
+/// Turn on the public link for an event (or return the one it already has).
+async fn share_event(
+    State(state): State<AppState>,
+    Path((calendar, resource)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Result<Json<Shared>, AppError> {
+    let (saved, token) = modify(&state, calendar, resource, &headers, None, |cal| {
+        crate::share::add_token(cal).ok_or_else(|| EditError("this item has no event to share".into()))
+    })
+    .await?;
+    let url = crate::share::share_path(&saved.calendar, &saved.resource, &token);
+    tracing::info!(calendar = %saved.calendar, resource = %saved.resource, "event shared");
+    Ok(Json(Shared { saved, url }))
+}
+
+/// Turn the public link off; links handed out stop working.
+async fn unshare_event(
+    State(state): State<AppState>,
+    Path((calendar, resource)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Result<Json<Saved>, AppError> {
+    let (saved, ()) = modify(&state, calendar, resource, &headers, None, |cal| {
+        crate::share::remove_token(cal);
+        Ok(())
+    })
+    .await?;
+    Ok(Json(saved))
+}
+
+// ---- tasks ----
+
+async fn create_todo(
+    State(state): State<AppState>,
+    Path(calendar): Path<String>,
+    Json(fields): Json<TodoFields>,
+) -> Result<(StatusCode, Json<Saved>), AppError> {
+    create(&state, calendar, |uid| {
+        edit_todo::new_todo(uid, &fields, state.timezone, Utc::now())
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+struct TodoPatch {
+    #[serde(flatten)]
+    fields: TodoFields,
+    /// Move the task to this list.
+    calendar: Option<String>,
+}
+
+async fn update_todo(
+    State(state): State<AppState>,
+    Path((calendar, resource)): Path<(String, String)>,
+    headers: HeaderMap,
+    Json(body): Json<TodoPatch>,
+) -> Result<Json<Saved>, AppError> {
+    let tz = state.timezone;
+    let (saved, ()) = modify(&state, calendar, resource, &headers, body.calendar, |cal| {
+        edit_todo::edit_todo(cal, &body.fields, tz, Utc::now())
+    })
+    .await?;
+    Ok(Json(saved))
+}
+
+#[derive(Deserialize)]
+struct CompleteBody {
+    done: bool,
+}
+
+#[derive(Serialize)]
+struct Completed {
+    #[serde(flatten)]
+    saved: Saved,
+    /// `completed`, `reopened`, or `advanced` (a repeating task moved to its next date).
+    result: &'static str,
+    next_due: Option<Local>,
+}
+
+async fn complete_todo(
+    State(state): State<AppState>,
+    Path((calendar, resource)): Path<(String, String)>,
+    headers: HeaderMap,
+    Json(body): Json<CompleteBody>,
+) -> Result<Json<Completed>, AppError> {
+    let tz = state.timezone;
+    let (saved, completion) = modify(&state, calendar, resource, &headers, None, |cal| {
+        edit_todo::set_completed(cal, body.done, tz, Utc::now())
+    })
+    .await?;
+    let (result, next_due) = match completion {
+        Completion::Completed => ("completed", None),
+        Completion::Reopened => ("reopened", None),
+        Completion::Advanced { next_due } => ("advanced", next_due),
+    };
+    Ok(Json(Completed {
+        saved,
+        result,
+        next_due,
+    }))
+}
+
+// ---- shared ----
+
+async fn delete_item(
+    State(state): State<AppState>,
+    Path((calendar, resource)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Result<StatusCode, AppError> {
+    let etag = if_match(&headers)?;
+    state
+        .caldav
+        .delete_object(&calendar, &resource, &etag)
+        .await?;
+    tracing::info!(%calendar, %resource, "item deleted");
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Build a new object with a fresh UID and store it without overwriting anything.
+async fn create(
+    state: &AppState,
+    calendar: String,
+    build: impl FnOnce(&str) -> Result<Component, EditError>,
+) -> Result<(StatusCode, Json<Saved>), AppError> {
+    let uid = uuid::Uuid::new_v4().to_string();
+    let resource = format!("{uid}.ics");
+    let cal = build(&uid)?;
+    let etag = state
+        .caldav
+        .put_object(
+            &calendar,
+            &resource,
+            cal.to_ics(),
+            Precondition::IfNoneMatch,
+        )
+        .await?;
+    tracing::info!(%calendar, %resource, "item created");
+    Ok((
+        StatusCode::CREATED,
+        Json(Saved {
+            calendar,
+            resource,
+            uid,
+            etag,
+        }),
+    ))
+}
+
+/// Read an object, change it, write it back guarded by the client's ETag, and
+/// optionally move it to another calendar.
+async fn modify<T>(
+    state: &AppState,
+    calendar: String,
+    resource: String,
+    headers: &HeaderMap,
+    move_to: Option<String>,
+    change: impl FnOnce(&mut Component) -> Result<T, EditError>,
+) -> Result<(Saved, T), AppError> {
+    let etag = if_match(headers)?;
+    let obj = state.caldav.get_object(&calendar, &resource).await?;
+    let mut cal = ical::parse_calendar(&obj.data)
+        .map_err(|e| AppError::BadRequest(format!("this item can't be edited: {e}")))?;
+    let out = change(&mut cal)?;
+    let uid = cal
+        .components
+        .iter()
+        .filter(|c| c.name != "VTIMEZONE")
+        .find_map(|c| c.text("UID"))
+        .unwrap_or_default();
+
+    // The write is guarded by the client's ETag, not the one we just read, so a
+    // change made since the client loaded the item is detected.
+    let new_etag = state
+        .caldav
+        .put_object(
+            &calendar,
+            &resource,
+            cal.to_ics(),
+            Precondition::IfMatch(&etag),
+        )
+        .await?;
+
+    let saved = match move_to.filter(|target| *target != calendar) {
+        Some(target) => {
+            state
+                .caldav
+                .move_object(&calendar, &resource, &target, new_etag.as_deref())
+                .await?;
+            tracing::info!(from = %calendar, to = %target, %resource, "item moved");
+            // MOVE doesn't report the ETag at the destination; clients refetch.
+            Saved {
+                calendar: target,
+                resource,
+                uid,
+                etag: None,
+            }
+        }
+        None => {
+            tracing::info!(%calendar, %resource, "item updated");
+            Saved {
+                calendar,
+                resource,
+                uid,
+                etag: new_etag,
+            }
+        }
+    };
+    Ok((saved, out))
+}
+
+fn if_match(headers: &HeaderMap) -> Result<String, AppError> {
+    headers
+        .get(header::IF_MATCH)
+        .and_then(|v| v.to_str().ok())
+        .filter(|v| !v.is_empty())
+        .map(str::to_owned)
+        .ok_or(AppError::PreconditionRequired)
+}

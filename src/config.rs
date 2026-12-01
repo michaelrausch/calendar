@@ -1,0 +1,407 @@
+//! Configuration: a TOML file, with any value overridable by environment
+//! variables of the form `CALENDAR__SECTION__KEY` (e.g. `CALENDAR__OIDC__CLIENT_SECRET`).
+
+use std::{fs, net::SocketAddr, path::Path};
+
+use anyhow::{Context, Result, bail};
+use chrono_tz::Tz;
+use serde::Deserialize;
+use url::Url;
+
+const ENV_PREFIX: &str = "CALENDAR__";
+
+/// Fully resolved configuration. Deliberately not `Debug`: it holds secrets.
+pub struct Config {
+    pub listen: SocketAddr,
+    pub public_url: Url,
+    pub timezone: Tz,
+    pub radicale: RadicaleConfig,
+    pub oidc: OidcConfig,
+    /// Where you are, for sunrise/sunset (the UI's theme follows the sun).
+    pub location: Option<Location>,
+    /// Links on the Today view, in order.
+    pub shortcuts: Vec<Shortcut>,
+}
+
+/// A quick link on the Today view.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct Shortcut {
+    pub name: String,
+    pub url: String,
+    /// `#rrggbb` for its tile; picked from the name when absent.
+    pub color: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
+pub struct Location {
+    pub latitude: f64,
+    pub longitude: f64,
+}
+
+pub struct RadicaleConfig {
+    /// Base URL of the Radicale server, always ending in `/`.
+    pub url: Url,
+    pub username: String,
+    pub password: String,
+}
+
+pub struct OidcConfig {
+    pub issuer: String,
+    pub client_id: String,
+    pub client_secret: String,
+    pub allowed_subject: Option<String>,
+    pub allowed_email: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawConfig {
+    #[serde(default = "default_listen")]
+    listen: String,
+    public_url: String,
+    timezone: String,
+    radicale: RawRadicale,
+    oidc: RawOidc,
+    location: Option<RawLocation>,
+    #[serde(default)]
+    shortcut: Vec<RawShortcut>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawShortcut {
+    name: String,
+    url: String,
+    color: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawLocation {
+    latitude: Number,
+    longitude: Number,
+}
+
+/// A number from TOML, or a string from an environment override.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Number {
+    Float(f64),
+    Int(i64),
+    Text(String),
+}
+
+impl Number {
+    fn get(&self, what: &str, range: f64) -> Result<f64> {
+        let v = match self {
+            Number::Float(f) => *f,
+            Number::Int(i) => *i as f64,
+            Number::Text(t) => t
+                .trim()
+                .parse()
+                .with_context(|| format!("{what} must be a number"))?,
+        };
+        if !v.is_finite() || v.abs() > range {
+            bail!("{what} must be between -{range} and {range}");
+        }
+        Ok(v)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawRadicale {
+    url: String,
+    username: String,
+    password: Option<String>,
+    password_file: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawOidc {
+    issuer: String,
+    client_id: String,
+    client_secret: Option<String>,
+    client_secret_file: Option<String>,
+    allowed_subject: Option<String>,
+    allowed_email: Option<String>,
+}
+
+fn default_listen() -> String {
+    "127.0.0.1:8080".into()
+}
+
+impl Config {
+    /// Load from the file named by `CALENDAR_CONFIG` (default `config.toml`)
+    /// plus environment overrides. A missing file is allowed if the
+    /// environment supplies everything.
+    pub fn load() -> Result<Self> {
+        let path = std::env::var("CALENDAR_CONFIG").unwrap_or_else(|_| "config.toml".into());
+        let text = match fs::read_to_string(&path) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(e) => return Err(e).with_context(|| format!("reading config file {path}")),
+        };
+        Self::from_parts(&text, std::env::vars())
+            .with_context(|| format!("loading config ({path})"))
+    }
+
+    pub fn from_parts(
+        toml_text: &str,
+        env: impl IntoIterator<Item = (String, String)>,
+    ) -> Result<Self> {
+        let mut table: toml::Table = toml::from_str(toml_text).context("parsing TOML")?;
+        apply_env_overrides(&mut table, env)?;
+        let raw: RawConfig = toml::Value::Table(table)
+            .try_into()
+            .context("invalid configuration")?;
+        raw.resolve()
+    }
+}
+
+impl RawConfig {
+    fn resolve(self) -> Result<Config> {
+        let listen = self
+            .listen
+            .parse()
+            .with_context(|| format!("invalid listen address {:?}", self.listen))?;
+        let public_url = Url::parse(&self.public_url).context("invalid public_url")?;
+        let timezone: Tz = self.timezone.parse().map_err(|_| {
+            anyhow::anyhow!(
+                "unknown timezone {:?} (use an IANA name like Pacific/Auckland)",
+                self.timezone
+            )
+        })?;
+
+        let mut radicale_url = Url::parse(&self.radicale.url).context("invalid radicale.url")?;
+        if !radicale_url.path().ends_with('/') {
+            radicale_url.set_path(&format!("{}/", radicale_url.path()));
+        }
+        let password = secret(
+            self.radicale.password,
+            self.radicale.password_file,
+            "radicale.password",
+        )?;
+        let client_secret = secret(
+            self.oidc.client_secret,
+            self.oidc.client_secret_file,
+            "oidc.client_secret",
+        )?;
+
+        let allowed_subject = self.oidc.allowed_subject.filter(|s| !s.is_empty());
+        let allowed_email = self.oidc.allowed_email.filter(|s| !s.is_empty());
+        if allowed_subject.is_none() && allowed_email.is_none() {
+            bail!(
+                "set oidc.allowed_subject or oidc.allowed_email, otherwise any PocketID user could log in"
+            );
+        }
+
+        let location = match &self.location {
+            Some(l) => Some(Location {
+                latitude: l.latitude.get("location.latitude", 90.0)?,
+                longitude: l.longitude.get("location.longitude", 180.0)?,
+            }),
+            None => None,
+        };
+
+        let shortcuts = self
+            .shortcut
+            .into_iter()
+            .map(|s| {
+                let url = Url::parse(&s.url)
+                    .ok()
+                    .filter(|u| matches!(u.scheme(), "http" | "https"))
+                    .with_context(|| format!("shortcut {:?}: url must be an http(s) URL", s.name))?;
+                let color = match s.color {
+                    Some(c) if c.len() == 7 && c.starts_with('#') && c[1..].bytes().all(|b| b.is_ascii_hexdigit()) => Some(c),
+                    Some(c) => bail!("shortcut {:?}: color {c:?} must look like #3366ff", s.name),
+                    None => None,
+                };
+                Ok(Shortcut {
+                    name: s.name,
+                    url: url.into(),
+                    color,
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+
+        Ok(Config {
+            location,
+            shortcuts,
+            listen,
+            public_url,
+            timezone,
+            radicale: RadicaleConfig {
+                url: radicale_url,
+                username: self.radicale.username,
+                password,
+            },
+            oidc: OidcConfig {
+                issuer: self.oidc.issuer,
+                client_id: self.oidc.client_id,
+                client_secret,
+                allowed_subject,
+                allowed_email,
+            },
+        })
+    }
+}
+
+/// A secret given either inline or as a path to a file (trailing newline trimmed).
+fn secret(inline: Option<String>, file: Option<String>, name: &str) -> Result<String> {
+    match (inline, file) {
+        (Some(_), Some(_)) => bail!("set only one of {name} and {name}_file"),
+        (Some(v), None) => Ok(v),
+        (None, Some(p)) => Ok(fs::read_to_string(Path::new(&p))
+            .with_context(|| format!("reading {name}_file {p}"))?
+            .trim_end_matches(['\r', '\n'])
+            .to_owned()),
+        (None, None) => bail!("missing {name} (or {name}_file)"),
+    }
+}
+
+fn apply_env_overrides(
+    table: &mut toml::Table,
+    env: impl IntoIterator<Item = (String, String)>,
+) -> Result<()> {
+    for (key, value) in env {
+        let Some(rest) = key.strip_prefix(ENV_PREFIX) else {
+            continue;
+        };
+        let path: Vec<String> = rest.split("__").map(str::to_ascii_lowercase).collect();
+        if path.iter().any(String::is_empty) {
+            bail!("malformed config environment variable {key}");
+        }
+        let (last, parents) = path
+            .split_last()
+            .expect("split yields at least one segment");
+        let mut current = &mut *table;
+        for seg in parents {
+            current = current
+                .entry(seg.clone())
+                .or_insert_with(|| toml::Value::Table(toml::Table::new()))
+                .as_table_mut()
+                .with_context(|| format!("{key}: config key {seg:?} is not a section"))?;
+        }
+        current.insert(last.clone(), toml::Value::String(value));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const BASE: &str = r#"
+        public_url = "https://cal.example.com"
+        timezone = "Pacific/Auckland"
+        [radicale]
+        url = "http://127.0.0.1:5232/radicale"
+        username = "me"
+        password = "pw"
+        [oidc]
+        issuer = "https://id.example.com"
+        client_id = "cid"
+        client_secret = "cs"
+        allowed_subject = "sub-1"
+    "#;
+
+    #[test]
+    fn parses_and_normalises() {
+        let c = Config::from_parts(BASE, []).unwrap();
+        assert_eq!(c.listen.to_string(), "127.0.0.1:8080");
+        assert_eq!(c.radicale.url.as_str(), "http://127.0.0.1:5232/radicale/");
+        assert_eq!(c.timezone, chrono_tz::Pacific::Auckland);
+        assert_eq!(c.oidc.allowed_subject.as_deref(), Some("sub-1"));
+    }
+
+    #[test]
+    fn env_overrides_and_adds_values() {
+        let env = [
+            (
+                "CALENDAR__OIDC__CLIENT_SECRET".to_string(),
+                "from-env".to_string(),
+            ),
+            ("CALENDAR__LISTEN".to_string(), "0.0.0.0:9000".to_string()),
+            ("UNRELATED".to_string(), "x".to_string()),
+        ];
+        let text = BASE.replace("client_secret = \"cs\"", "");
+        let c = Config::from_parts(&text, env).unwrap();
+        assert_eq!(c.oidc.client_secret, "from-env");
+        assert_eq!(c.listen.to_string(), "0.0.0.0:9000");
+    }
+
+    #[test]
+    fn rejects_missing_allow_list() {
+        let text = BASE.replace("allowed_subject = \"sub-1\"", "");
+        let err = Config::from_parts(&text, []).err().unwrap();
+        assert!(format!("{err:#}").contains("allowed_subject"));
+    }
+
+    #[test]
+    fn location_from_toml_or_env() {
+        let c = Config::from_parts(
+            &format!("{BASE}\n[location]\nlatitude = -41.29\nlongitude = 174\n"),
+            [],
+        )
+        .unwrap();
+        assert_eq!(
+            c.location,
+            Some(Location {
+                latitude: -41.29,
+                longitude: 174.0
+            })
+        );
+        let env = [
+            (
+                "CALENDAR__LOCATION__LATITUDE".to_string(),
+                "-36.85".to_string(),
+            ),
+            (
+                "CALENDAR__LOCATION__LONGITUDE".to_string(),
+                "174.76".to_string(),
+            ),
+        ];
+        assert_eq!(
+            Config::from_parts(BASE, env).unwrap().location,
+            Some(Location {
+                latitude: -36.85,
+                longitude: 174.76
+            })
+        );
+        assert!(
+            Config::from_parts(
+                &format!("{BASE}\n[location]\nlatitude = 95\nlongitude = 0\n"),
+                []
+            )
+            .is_err()
+        );
+        assert_eq!(Config::from_parts(BASE, []).unwrap().location, None);
+    }
+
+    #[test]
+    fn shortcuts() {
+        let c = Config::from_parts(
+            &format!(
+                "{BASE}\n[[shortcut]]\nname = \"Mail\"\nurl = \"https://mail.example.com\"\ncolor = \"#6d4aff\"\n[[shortcut]]\nname = \"Chat\"\nurl = \"https://chat.example.com/x\"\n"
+            ),
+            [],
+        )
+        .unwrap();
+        assert_eq!(c.shortcuts.len(), 2);
+        assert_eq!(c.shortcuts[0].color.as_deref(), Some("#6d4aff"));
+        assert_eq!(c.shortcuts[1].url, "https://chat.example.com/x");
+        assert!(
+            Config::from_parts(&format!("{BASE}\n[[shortcut]]\nname = \"x\"\nurl = \"javascript:alert(1)\"\n"), [])
+                .is_err()
+        );
+        assert!(Config::from_parts(BASE, []).unwrap().shortcuts.is_empty());
+    }
+
+    #[test]
+    fn rejects_bad_timezone() {
+        let text = BASE.replace("Pacific/Auckland", "Mars/Olympus");
+        assert!(Config::from_parts(&text, []).is_err());
+    }
+}

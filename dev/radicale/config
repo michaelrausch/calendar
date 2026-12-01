@@ -1,0 +1,11 @@
+[server]
+hosts = 0.0.0.0:5232
+
+[auth]
+type = htpasswd
+htpasswd_filename = /config/users
+# Plain text is fine for a throwaway dev instance only.
+htpasswd_encryption = plain
+
+[storage]
+filesystem_folder = /data/collections
