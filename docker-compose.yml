@@ -1,0 +1,18 @@
+# Runs the calendar on http://localhost:4557.
+# Needs ./config.toml (copy config.example.toml). `listen` in it is ignored here:
+# the container always listens on 0.0.0.0:8080. Set public_url to the address
+# you open in the browser, e.g. http://localhost:4557 or your proxied domain.
+# Any value can also be set below as CALENDAR__SECTION__KEY.
+services:
+  calendar:
+    build: .
+    image: calendar:latest
+    ports:
+      - "4557:8080"
+    volumes:
+      - ./config.toml:/config/config.toml:ro
+      # Secret files referenced by *_file keys, e.g. client_secret_file = "/run/secrets/oidc"
+      # - ./secrets/oidc:/run/secrets/oidc:ro
+    environment:
+      RUST_LOG: calendar=info
+    restart: unless-stopped
