@@ -3,7 +3,7 @@
 //! (RADICALE_URL defaults to http://127.0.0.1:5232/, user dev/dev).
 
 use calendar::{
-    caldav::{CalDavClient, Component},
+    caldav::{CalDavClient, ComponentKind as Component},
     events, ical,
     model::{Local, ObjectRef, Range},
     todos,

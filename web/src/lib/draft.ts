@@ -1,6 +1,5 @@
-import type { EventBody } from './api.ts';
 import { addDays, parseLocal, toDate } from './dates.ts';
-import type { Occurrence } from './types.ts';
+import type { EventBody, Occurrence } from './types.ts';
 
 /** The editor's working copy of an event. Dates are inclusive for all-day events. */
 export interface Draft {

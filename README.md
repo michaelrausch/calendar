@@ -62,6 +62,10 @@ To create an event, click or drag across empty time. Drag events to move them, a
 | DELETE | `/api/events/{calendar}/{resource}` | Delete. Needs `If-Match`. |
 | POST | `/api/events/{calendar}/{resource}/share` | Turn on the event's public link (keeps an existing one). Needs `If-Match`. Returns the saved item plus `url`. |
 | DELETE | `/api/events/{calendar}/{resource}/share` | Turn the public link off; links already sent stop working. Needs `If-Match`. |
+| POST | `/api/todos/{calendar}` | Create a task. Body: `{title, description?, due?, priority?}`. Returns `201 {calendar, resource, uid, etag}`. |
+| PATCH | `/api/todos/{calendar}/{resource}` | Change only the fields given; `due: ""` clears the due date, `priority: 0` clears the priority. `calendar` moves it to another list. Needs `If-Match`. |
+| POST | `/api/todos/{calendar}/{resource}/complete` | Body `{done}`. Returns the saved item plus `result` (`completed`, `reopened` or `advanced`, for a repeating task moved to its next date) and `next_due`. Needs `If-Match`. |
+| DELETE | `/api/todos/{calendar}/{resource}` | Delete. Needs `If-Match`. |
 | GET | `/api/weather` | Open-Meteo forecast for `[location]` (current, hourly, 3 days), cached 10 minutes |
 | GET | `/e/{calendar}/{event}/{token}` | **Public**: the share page for one event, with add-to-calendar buttons |
 | GET | `/e/{calendar}/{event}/{token}/event.ics` | **Public**: that event as an `.ics` file (no alarms, attendees or private properties) |
@@ -81,6 +85,7 @@ To create an event, click or drag across empty time. Drag events to move them, a
 
 ```sh
 cargo test                                     # unit + integration tests (Radicale and PocketID mocked)
+UPDATE_SNAPSHOTS=1 cargo test                  # rewrite tests/snapshots/ after an intended output change (review the diff)
 cargo test --test radicale_live -- --ignored   # against a real Radicale loaded by dev/seed.sh and dev/sample-data.sh
 cd web && npm run check                        # Svelte/TypeScript type-check
 cd web && npm run test:e2e                     # UI tests in Chrome against an in-memory mock API (e2e/mock-api.mjs)

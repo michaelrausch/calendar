@@ -4,47 +4,78 @@
 
 use std::time::{Duration, Instant};
 
+use anyhow::Context;
 use axum::{Json, extract::State};
 use chrono_tz::Tz;
 use serde_json::Value;
+use tokio::sync::Mutex;
 
 use crate::{config::Location, error::AppError, state::AppState};
 
 const TTL: Duration = Duration::from_secs(600);
 const FORECAST: &str = "https://api.open-meteo.com/v1/forecast";
 
+/// The forecast source for the configured place, with its cache.
+pub struct Weather {
+    http: reqwest::Client,
+    location: Option<Location>,
+    tz: Tz,
+    /// Last forecast and when it was fetched.
+    cache: Mutex<Option<(Instant, Value)>>,
+}
+
+impl Weather {
+    pub fn new(location: Option<Location>, tz: Tz) -> anyhow::Result<Self> {
+        Ok(Self {
+            http: reqwest::Client::builder()
+                .timeout(Duration::from_secs(10))
+                .build()
+                .context("creating HTTP client")?,
+            location,
+            tz,
+            cache: Mutex::new(None),
+        })
+    }
+
+    /// The cached forecast if it's fresh, else a new one (or the stale one if
+    /// Open-Meteo can't be reached).
+    pub async fn forecast(&self) -> Result<Value, AppError> {
+        let loc = self.location.ok_or_else(|| {
+            AppError::BadRequest("set [location] in the config to see the weather".into())
+        })?;
+
+        // Held across the fetch so concurrent requests share one call.
+        let mut cache = self.cache.lock().await;
+        if let Some((at, v)) = cache.as_ref()
+            && at.elapsed() < TTL
+        {
+            return Ok(v.clone());
+        }
+
+        match fetch(&self.http, loc, self.tz).await {
+            Ok(v) => {
+                *cache = Some((Instant::now(), v.clone()));
+                Ok(v)
+            }
+            Err(e) => match cache.as_ref() {
+                Some((_, stale)) => {
+                    tracing::warn!(error = %e, "weather fetch failed; serving the cached forecast");
+                    Ok(stale.clone())
+                }
+                None => {
+                    // {:?} keeps reqwest's cause chain (DNS, TLS, timeout, HTTP status).
+                    tracing::error!(error = ?e, "could not fetch the weather from Open-Meteo");
+                    Err(AppError::Upstream("the weather service couldn't be reached".into()))
+                }
+            },
+        }
+    }
+}
+
 /// Open-Meteo's forecast JSON as is: `current`, `hourly` and `daily` blocks,
 /// with times as local wall-clock strings in the configured zone.
 pub async fn weather(State(state): State<AppState>) -> Result<Json<Value>, AppError> {
-    let loc = state.location.ok_or_else(|| {
-        AppError::BadRequest("set [location] in the config to see the weather".into())
-    })?;
-
-    // Held across the fetch so concurrent requests share one call.
-    let mut cache = state.weather.lock().await;
-    if let Some((at, v)) = cache.as_ref()
-        && at.elapsed() < TTL
-    {
-        return Ok(Json(v.clone()));
-    }
-
-    match fetch(&state.http, loc, state.timezone).await {
-        Ok(v) => {
-            *cache = Some((Instant::now(), v.clone()));
-            Ok(Json(v))
-        }
-        Err(e) => match cache.as_ref() {
-            Some((_, stale)) => {
-                tracing::warn!(error = %e, "weather fetch failed; serving the cached forecast");
-                Ok(Json(stale.clone()))
-            }
-            None => {
-                // {:?} keeps reqwest's cause chain (DNS, TLS, timeout, HTTP status).
-                tracing::error!(error = ?e, "could not fetch the weather from Open-Meteo");
-                Err(AppError::Upstream("the weather service couldn't be reached".into()))
-            }
-        },
-    }
+    state.weather.forecast().await.map(Json)
 }
 
 async fn fetch(http: &reqwest::Client, loc: Location, tz: Tz) -> Result<Value, reqwest::Error> {

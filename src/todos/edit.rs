@@ -5,17 +5,17 @@ use chrono_tz::Tz;
 use serde::Deserialize;
 
 use crate::{
-    edit::{EditError, PRODID, ensure_vtimezone, invalid, touch, utc},
+    edit::{
+        EditError, MAX_DESCRIPTION, MAX_TITLE, PRODID, check_len, ensure_vtimezone, invalid,
+        parse_local, touch,
+    },
     ical::{
-        Component, Property,
-        time::{TzResolver, When, parse_when},
+        Component, Property, new_calendar,
+        time::{TzResolver, When, date_of, format_utc, localize, parse_when},
     },
     model::Local,
     recurrence,
 };
-
-const MAX_TITLE: usize = 1_000;
-const MAX_DESCRIPTION: usize = 50_000;
 
 /// Task fields. `None` leaves a field alone; for `due` and `description` an
 /// empty string clears it, and `priority: 0` clears the priority.
@@ -31,31 +31,15 @@ pub struct TodoFields {
 
 impl TodoFields {
     fn validate(&self) -> Result<Option<Option<Local>>, EditError> {
-        if self
-            .title
-            .as_ref()
-            .is_some_and(|t| t.chars().count() > MAX_TITLE)
-        {
-            return invalid(format!("title is too long (max {MAX_TITLE} characters)"));
-        }
-        if self
-            .description
-            .as_ref()
-            .is_some_and(|t| t.chars().count() > MAX_DESCRIPTION)
-        {
-            return invalid(format!(
-                "notes are too long (max {MAX_DESCRIPTION} characters)"
-            ));
-        }
+        check_len(self.title.as_deref(), MAX_TITLE, "title is")?;
+        check_len(self.description.as_deref(), MAX_DESCRIPTION, "notes are")?;
         if self.priority.is_some_and(|p| p > 9) {
             return invalid("priority must be between 0 (none) and 9");
         }
         match self.due.as_deref() {
             None => Ok(None),
             Some("") => Ok(Some(None)),
-            Some(v) => Local::parse(v)
-                .map(|l| Some(Some(l)))
-                .ok_or_else(|| EditError(format!("{v:?} is not YYYY-MM-DD or YYYY-MM-DDTHH:MM"))),
+            Some(v) => parse_local(v).map(|l| Some(Some(l))),
         }
     }
 }
@@ -71,6 +55,25 @@ pub enum Completion {
     },
 }
 
+impl Completion {
+    /// `completed`, `reopened` or `advanced`, as the API reports it.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Completion::Completed => "completed",
+            Completion::Reopened => "reopened",
+            Completion::Advanced { .. } => "advanced",
+        }
+    }
+
+    /// The new due date of a task that moved on to its next occurrence.
+    pub fn next_due(&self) -> Option<Local> {
+        match self {
+            Completion::Advanced { next_due } => *next_due,
+            _ => None,
+        }
+    }
+}
+
 pub fn new_todo(
     uid: &str,
     fields: &TodoFields,
@@ -81,13 +84,11 @@ pub fn new_todo(
     if fields.title.as_deref().is_none_or(|t| t.trim().is_empty()) {
         return invalid("a task needs a title");
     }
-    let mut cal = Component::new("VCALENDAR");
-    cal.properties.push(Property::new("VERSION", "2.0"));
-    cal.properties.push(Property::new("PRODID", PRODID));
+    let mut cal = new_calendar(PRODID);
 
     let mut todo = Component::new("VTODO");
     todo.properties.push(Property::new("UID", uid));
-    todo.properties.push(Property::new("CREATED", utc(now)));
+    todo.properties.push(Property::new("CREATED", format_utc(now)));
     todo.properties
         .push(Property::new("STATUS", "NEEDS-ACTION"));
     touch(&mut todo, now);
@@ -152,10 +153,7 @@ pub fn set_completed(
 }
 
 fn master(cal: &mut Component) -> Result<&mut Component, EditError> {
-    match cal
-        .children_mut("VTODO")
-        .find(|t| t.prop("RECURRENCE-ID").is_none())
-    {
+    match cal.master_mut("VTODO") {
         Some(t) => Ok(t),
         None => invalid("this calendar object has no editable task"),
     }
@@ -184,18 +182,18 @@ fn apply(todo: &mut Component, fields: &TodoFields, due: Option<Option<Local>>, 
             let start_after_due = todo
                 .prop("DTSTART")
                 .and_then(|p| parse_when(p, &resolver))
-                .is_some_and(|s| recurrence::instant(s, tz) > new_due);
+                .is_some_and(|s| s.instant(tz) > new_due);
             if start_after_due {
                 todo.remove("DTSTART");
             }
-            todo.set(local_prop("DUE", l, tz));
+            todo.set(l.to_property("DUE", tz));
         }
     }
 }
 
 fn complete(todo: &mut Component, now: DateTime<Utc>) {
     todo.set(Property::new("STATUS", "COMPLETED"));
-    todo.set(Property::new("COMPLETED", utc(now)));
+    todo.set(Property::new("COMPLETED", format_utc(now)));
     todo.set(Property::new("PERCENT-COMPLETE", "100"));
 }
 
@@ -240,24 +238,15 @@ fn advance(todo: &mut Component, tz: &TzResolver) -> Result<Option<Option<When>>
 
 /// `value` moved by the same amount the anchor moved from `from` to `to`.
 fn shift(value: When, from: When, to: When) -> When {
-    let days = |a: When, b: When| {
-        let d = |w: When| match w {
-            When::Date(d) => d,
-            When::DateTime(dt) => dt.date_naive(),
-        };
-        d(b) - d(a)
-    };
+    let days = date_of(to) - date_of(from);
     match (value, from, to) {
         (When::DateTime(v), When::DateTime(f), When::DateTime(t)) => {
             // Keep wall-clock time across DST: shift the local time, not the instant.
             let local = v.naive_local() + (t.naive_local() - f.naive_local());
-            When::DateTime(crate::ical::time::localize(v.timezone(), local))
+            When::DateTime(localize(v.timezone(), local))
         }
-        (When::Date(v), ..) => When::Date(v + days(from, to)),
-        (When::DateTime(v), ..) => When::DateTime(crate::ical::time::localize(
-            v.timezone(),
-            v.naive_local() + days(from, to),
-        )),
+        (When::Date(v), ..) => When::Date(v + days),
+        (When::DateTime(v), ..) => When::DateTime(localize(v.timezone(), v.naive_local() + days)),
     }
 }
 
@@ -266,10 +255,7 @@ fn rewrite_like(like: &Property, when: When) -> Property {
     let mut p = like.clone();
     p.value = match when {
         When::Date(d) => d.format("%Y%m%d").to_string(),
-        When::DateTime(dt) if like.value.ends_with(['Z', 'z']) => dt
-            .with_timezone(&chrono_tz::UTC)
-            .format("%Y%m%dT%H%M%SZ")
-            .to_string(),
+        When::DateTime(dt) if like.value.ends_with(['Z', 'z']) => format_utc(dt),
         When::DateTime(dt) => dt.naive_local().format("%Y%m%dT%H%M%S").to_string(),
     };
     p
@@ -291,16 +277,6 @@ fn decrement_count(rule: &str) -> String {
         .join(";")
 }
 
-fn local_prop(name: &str, v: Local, tz: Tz) -> Property {
-    match v {
-        Local::Date(d) => {
-            Property::new(name, d.format("%Y%m%d").to_string()).with_param("VALUE", "DATE")
-        }
-        Local::DateTime(dt) => Property::new(name, dt.format("%Y%m%dT%H%M%S").to_string())
-            .with_param("TZID", tz.name()),
-    }
-}
-
 fn todo_has_tzid(todo: &Component, tz: Tz) -> bool {
     todo.properties
         .iter()
@@ -314,6 +290,15 @@ mod tests {
 
     use super::*;
     use crate::{ical::parse_calendar, model::ObjectRef, todos::todos};
+
+    #[test]
+    fn completion_names() {
+        assert_eq!(Completion::Completed.name(), "completed");
+        assert_eq!(Completion::Reopened.next_due(), None);
+        let next = Local::parse("2026-12-05");
+        let adv = Completion::Advanced { next_due: next };
+        assert_eq!((adv.name(), adv.next_due()), ("advanced", next));
+    }
 
     fn now() -> DateTime<Utc> {
         Utc.with_ymd_and_hms(2026, 12, 1, 0, 0, 0).unwrap()

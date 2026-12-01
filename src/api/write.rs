@@ -15,12 +15,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     caldav::Precondition,
-    edit::{self, EditError, EventFields, Times},
-    edit_todo::{self, Completion, TodoFields},
+    edit::EditError,
     error::AppError,
+    events::edit::{self as edit, EventFields, Times},
     ical::{self, Component},
     model::Local,
     state::AppState,
+    todos::edit::{self as edit_todo, TodoFields},
 };
 
 pub fn router() -> Router<AppState> {
@@ -195,15 +196,10 @@ async fn complete_todo(
         edit_todo::set_completed(cal, body.done, tz, Utc::now())
     })
     .await?;
-    let (result, next_due) = match completion {
-        Completion::Completed => ("completed", None),
-        Completion::Reopened => ("reopened", None),
-        Completion::Advanced { next_due } => ("advanced", next_due),
-    };
     Ok(Json(Completed {
         saved,
-        result,
-        next_due,
+        result: completion.name(),
+        next_due: completion.next_due(),
     }))
 }
 

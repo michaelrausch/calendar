@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     auth::User,
-    caldav::{Calendar, CalendarObject, Component},
+    caldav::{Calendar, CalendarObject, ComponentKind},
     error::AppError,
     events::{self, Occurrence},
     ical,
@@ -27,8 +27,6 @@ pub fn router() -> Router<AppState> {
         .route("/calendars", get(calendars))
         .route("/events", get(list_events))
         .route("/todos", get(list_todos))
-        .route("/weather", get(crate::weather::weather))
-        .merge(crate::write_api::router())
 }
 
 #[derive(Serialize)]
@@ -95,7 +93,7 @@ async fn list_events(
         padded.start.with_timezone(&Utc),
         padded.end.with_timezone(&Utc),
     );
-    let fetched = fetch(&state, q.calendars, Component::Event, Some(utc)).await?;
+    let fetched = fetch(&state, q.calendars, ComponentKind::Event, Some(utc)).await?;
 
     let mut out: Vec<Occurrence> = Vec::new();
     for (calendar, obj, cal) in parsed(&fetched) {
@@ -130,7 +128,7 @@ async fn list_todos(
     Query(q): Query<TodosQuery>,
 ) -> Result<Json<Vec<Todo>>, AppError> {
     let display = state.timezone;
-    let fetched = fetch(&state, q.calendars, Component::Todo, None).await?;
+    let fetched = fetch(&state, q.calendars, ComponentKind::Todo, None).await?;
     let mut out: Vec<Todo> = Vec::new();
     for (calendar, obj, cal) in parsed(&fetched) {
         let r = ObjectRef {
@@ -152,7 +150,7 @@ async fn list_todos(
 async fn fetch(
     state: &AppState,
     calendars: Option<String>,
-    component: Component,
+    component: ComponentKind,
     range: Option<(chrono::DateTime<Utc>, chrono::DateTime<Utc>)>,
 ) -> Result<Vec<(String, Vec<CalendarObject>)>, AppError> {
     let ids: Vec<String> = match calendars {

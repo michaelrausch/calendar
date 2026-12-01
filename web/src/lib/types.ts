@@ -99,3 +99,38 @@ export interface Todo {
 	recurring: boolean;
 	etag: string | null;
 }
+
+// ---- request and response bodies of the write API ----
+
+export interface EventBody {
+	title?: string;
+	location?: string;
+	description?: string;
+	/** `YYYY-MM-DD` (all-day, end exclusive) or `YYYY-MM-DDTHH:MM`. */
+	start?: string;
+	end?: string;
+	/** Move to this calendar. */
+	calendar?: string;
+}
+
+export interface TodoBody {
+	title?: string;
+	description?: string;
+	/** `YYYY-MM-DD` or `YYYY-MM-DDTHH:MM`; `""` clears. */
+	due?: string;
+	/** 1 high … 9 low; 0 clears. */
+	priority?: number;
+}
+
+/** Where an item lives after a write. */
+export interface Saved {
+	calendar: string;
+	resource: string;
+	uid: string;
+	etag: string | null;
+}
+
+export interface Completed extends Saved {
+	result: 'completed' | 'reopened' | 'advanced';
+	next_due: string | null;
+}

@@ -1,13 +1,14 @@
 mod common;
 
-use calendar::caldav::Component;
+use calendar::caldav::ComponentKind as Component;
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
     matchers::{basic_auth, header, method, path},
 };
 
 /// A Radicale-shaped server: principal at /me/, calendars directly under it.
-async fn mock_radicale() -> MockServer {
+/// A strict Radicale: checks auth and depth, and serves two calendars.
+async fn radicale_with_calendars() -> MockServer {
     let server = MockServer::start().await;
     Mock::given(method("PROPFIND"))
         .and(path("/"))
@@ -61,7 +62,7 @@ async fn mock_radicale() -> MockServer {
 
 #[tokio::test]
 async fn discovers_and_lists_calendars() {
-    let radicale = mock_radicale().await;
+    let radicale = radicale_with_calendars().await;
     let oidc = common::mock_oidc().await;
     let state = common::state(&oidc.uri(), &radicale.uri()).await;
 
@@ -114,7 +115,7 @@ async fn queries_events_with_time_range() {
     use chrono::TimeZone;
     use wiremock::matchers::body_string_contains;
 
-    let radicale = mock_radicale().await;
+    let radicale = radicale_with_calendars().await;
     Mock::given(method("REPORT"))
         .and(path("/me/b2c3/"))
         .and(header("Depth", "1"))
@@ -168,7 +169,7 @@ END:VCALENDAR&#13;
 
 #[tokio::test]
 async fn rejects_path_tricks_in_calendar_ids() {
-    let radicale = mock_radicale().await;
+    let radicale = radicale_with_calendars().await;
     let oidc = common::mock_oidc().await;
     let state = common::state(&oidc.uri(), &radicale.uri()).await;
     for bad in ["", ".", "..", "../other", "a/b", "a?x", "a#b"] {

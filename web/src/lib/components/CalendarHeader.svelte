@@ -1,9 +1,6 @@
 <script lang="ts">
 	import { addDays, parseLocal } from '#lib/dates.ts';
-
-	export type View = 'today' | 'timeGridDay' | 'timeGridWeek' | 'dayGridMonth' | 'listWeek';
-	/** The views event-calendar renders (everything but the Today overview). */
-	export type CalView = Exclude<View, 'today'>;
+	import type { View } from '#lib/calendarOptions.ts';
 
 	interface Props {
 		view: View;

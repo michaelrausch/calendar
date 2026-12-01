@@ -1,5 +1,5 @@
 <script lang="ts">
-	import type { TodoBody } from '#lib/api.ts';
+	import type { TodoBody } from '#lib/types.ts';
 	import type { CalendarInfo, Todo } from '#lib/types.ts';
 
 	interface Props {

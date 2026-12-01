@@ -173,3 +173,102 @@ pub async fn state(oidc_issuer: &str, radicale_url: &str) -> AppState {
         .await
         .unwrap()
 }
+
+/// Radicale with its principal and calendar home both at /me/.
+pub async fn mock_radicale() -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("PROPFIND"))
+        .and(path("/"))
+        .respond_with(multistatus(
+            r#"<response><href>/</href><propstat><prop><current-user-principal><href>/me/</href></current-user-principal></prop><status>HTTP/1.1 200 OK</status></propstat></response>"#,
+        ))
+        .mount(&server)
+        .await;
+    Mock::given(method("PROPFIND"))
+        .and(path("/me/"))
+        .and(wiremock::matchers::header("Depth", "0"))
+        .respond_with(multistatus(
+            r#"<response><href>/me/</href><propstat><prop><C:calendar-home-set><href>/me/</href></C:calendar-home-set></prop><status>HTTP/1.1 200 OK</status></propstat></response>"#,
+        ))
+        .mount(&server)
+        .await;
+    server
+}
+
+/// The app against a mock provider and a mock Radicale (see [`mock_radicale`]).
+pub async fn setup() -> (Router, MockServer, MockServer) {
+    let oidc = mock_oidc().await;
+    let radicale = mock_radicale().await;
+    let app = calendar::app(state(&oidc.uri(), &radicale.uri()).await);
+    (app, oidc, radicale)
+}
+
+/// [`setup`], then log in as the allowed user. Returns the session cookie.
+pub async fn signed_in() -> (Router, MockServer, String) {
+    let (app, oidc, radicale) = setup().await;
+    let (status, cookie) = login(&app, &oidc, ALLOWED_SUB).await;
+    assert_eq!(status, 303);
+    (app, radicale, cookie.unwrap())
+}
+
+/// Send a request; the status and the body as JSON (`Null` if it isn't JSON).
+pub async fn send(
+    app: &Router,
+    req: Request<Body>,
+) -> (axum::http::StatusCode, serde_json::Value) {
+    use http_body_util::BodyExt;
+    let res = app.clone().oneshot(req).await.unwrap();
+    let status = res.status();
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null),
+    )
+}
+
+/// A JSON request with the session cookie (no CSRF header).
+pub fn json_req(method: &str, uri: &str, cookie: &str) -> axum::http::request::Builder {
+    Request::builder()
+        .method(method)
+        .uri(uri)
+        .header(header::COOKIE, cookie)
+        .header(header::CONTENT_TYPE, "application/json")
+}
+
+/// Compare `actual` with `tests/snapshots/{name}.snap`. A missing snapshot is
+/// written (review it before committing); `UPDATE_SNAPSHOTS=1` rewrites them all.
+pub fn assert_snapshot(name: &str, actual: &str) {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/snapshots")
+        .join(format!("{name}.snap"));
+    if std::env::var_os("UPDATE_SNAPSHOTS").is_some() || !path.exists() {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, actual).unwrap();
+        return;
+    }
+    let expected = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        expected == actual,
+        "snapshot {name} differs\n--- expected\n{expected}\n--- actual\n{actual}"
+    );
+}
+
+/// An iCalendar body with the parts that depend on the clock or randomness
+/// replaced: timestamps the server stamps with "now", and the given ids.
+pub fn normalize_ics(ics: &str, ids: &[&str]) -> String {
+    let mut out: String = ics
+        .split_inclusive("\r\n")
+        .map(|line| {
+            for name in ["DTSTAMP:", "LAST-MODIFIED:", "CREATED:", "COMPLETED:"] {
+                if line.starts_with(name) {
+                    return format!("{name}<now>\r\n");
+                }
+            }
+            line.to_owned()
+        })
+        .collect();
+    for (i, id) in ids.iter().enumerate() {
+        out = out.replace(id, &format!("<id{i}>"));
+    }
+    out
+}

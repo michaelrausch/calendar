@@ -1,4 +1,14 @@
-import type { CalendarInfo, Me, Occurrence, Todo, Weather } from './types.ts';
+import type {
+	CalendarInfo,
+	Completed,
+	EventBody,
+	Me,
+	Occurrence,
+	Saved,
+	Todo,
+	TodoBody,
+	Weather
+} from './types.ts';
 
 export class ApiError extends Error {
 	constructor(
@@ -10,6 +20,7 @@ export class ApiError extends Error {
 }
 
 let onUnauthorized: () => void = () => {};
+
 /** Called whenever the API says the session is gone (or never existed). */
 export function whenUnauthorized(handler: () => void) {
 	onUnauthorized = handler;
@@ -49,29 +60,17 @@ const qs = (params: Record<string, string | undefined>) =>
 		Object.entries(params).filter((e): e is [string, string] => e[1] !== undefined)
 	).toString();
 
-export interface EventBody {
-	title?: string;
-	location?: string;
-	description?: string;
-	/** `YYYY-MM-DD` (all-day, end exclusive) or `YYYY-MM-DDTHH:MM`. */
-	start?: string;
-	end?: string;
-	/** Move to this calendar. */
-	calendar?: string;
-}
-
-export interface Saved {
-	calendar: string;
-	resource: string;
-	uid: string;
-	etag: string | null;
-}
+const ifMatch = (etag?: string | null): Record<string, string> => (etag ? { 'If-Match': etag } : {});
 
 const json = (method: string, body: unknown, etag?: string | null): RequestInit => ({
 	method,
 	body: JSON.stringify(body),
-	headers: { 'Content-Type': 'application/json', ...(etag ? { 'If-Match': etag } : {}) }
+	headers: { 'Content-Type': 'application/json', ...ifMatch(etag) }
 });
+
+/** A DELETE guarded by the item's ETag. */
+const del = <T = void>(url: string, etag: string | null) =>
+	request<T>(url, { method: 'DELETE', headers: ifMatch(etag) });
 
 const path = (...parts: string[]) => parts.map(encodeURIComponent).join('/');
 
@@ -81,18 +80,12 @@ export const api = {
 	updateEvent: (calendar: string, resource: string, etag: string | null, body: EventBody) =>
 		request<Saved>(`/api/events/${path(calendar, resource)}`, json('PATCH', body, etag)),
 	deleteEvent: (calendar: string, resource: string, etag: string | null) =>
-		request<void>(`/api/events/${path(calendar, resource)}`, {
-			method: 'DELETE',
-			headers: etag ? { 'If-Match': etag } : {}
-		}),
+		del(`/api/events/${path(calendar, resource)}`, etag),
 	/** Turn on the public link (keeps an existing one). */
 	shareEvent: (calendar: string, resource: string, etag: string | null) =>
 		request<Saved & { url: string }>(`/api/events/${path(calendar, resource)}/share`, json('POST', {}, etag)),
 	unshareEvent: (calendar: string, resource: string, etag: string | null) =>
-		request<Saved>(`/api/events/${path(calendar, resource)}/share`, {
-			method: 'DELETE',
-			headers: etag ? { 'If-Match': etag } : {}
-		}),
+		del<Saved>(`/api/events/${path(calendar, resource)}/share`, etag),
 	me: () => request<Me>('/api/me'),
 	weather: () => request<Weather>('/api/weather'),
 	calendars: () => request<CalendarInfo[]>('/api/calendars'),
@@ -107,23 +100,6 @@ export const api = {
 	completeTodo: (calendar: string, resource: string, etag: string | null, done: boolean) =>
 		request<Completed>(`/api/todos/${path(calendar, resource)}/complete`, json('POST', { done }, etag)),
 	deleteTodo: (calendar: string, resource: string, etag: string | null) =>
-		request<void>(`/api/todos/${path(calendar, resource)}`, {
-			method: 'DELETE',
-			headers: etag ? { 'If-Match': etag } : {}
-		}),
+		del(`/api/todos/${path(calendar, resource)}`, etag),
 	logout: () => request<void>('/auth/logout', { method: 'POST' })
 };
-
-export interface TodoBody {
-	title?: string;
-	description?: string;
-	/** `YYYY-MM-DD` or `YYYY-MM-DDTHH:MM`; `""` clears. */
-	due?: string;
-	/** 1 high … 9 low; 0 clears. */
-	priority?: number;
-}
-
-export interface Completed extends Saved {
-	result: 'completed' | 'reopened' | 'advanced';
-	next_due: string | null;
-}

@@ -9,7 +9,7 @@ use rrule::{RRule, RRuleSet, Unvalidated};
 use crate::{
     ical::{
         Component,
-        time::{TzResolver, When, parse_duration, parse_when, parse_when_list},
+        time::{TzResolver, When, format_utc, localize, parse_duration, parse_when, parse_when_list},
     },
     model::Range,
 };
@@ -35,9 +35,9 @@ impl Span {
             // Mismatched value types: coerce the end to the start's kind.
             (When::Date(s), Some(When::DateTime(e)), _) => When::Date(e.date_naive().max(s)),
             (When::DateTime(s), Some(When::DateTime(e)), _) => When::DateTime(e.max(s)),
-            (When::DateTime(s), Some(When::Date(e)), _) => When::DateTime(
-                crate::ical::time::localize(s.timezone(), e.and_time(NaiveTime::MIN)).max(s),
-            ),
+            (When::DateTime(s), Some(When::Date(e)), _) => {
+                When::DateTime(localize(s.timezone(), e.and_time(NaiveTime::MIN)).max(s))
+            }
             (When::Date(s), None, Some(d)) => When::Date(s + TimeDelta::days(d.num_days().max(1))),
             (When::DateTime(s), None, Some(d)) => When::DateTime(s + d.max(TimeDelta::zero())),
             (When::Date(s), None, None) => When::Date(s + TimeDelta::days(1)),
@@ -64,14 +64,7 @@ impl Span {
 
     /// Start/end as instants in the display zone (all-day dates at local midnight).
     pub fn instants(&self, display: Tz) -> (DateTime<Tz>, DateTime<Tz>) {
-        (instant(self.start, display), instant(self.end, display))
-    }
-}
-
-pub fn instant(w: When, display: Tz) -> DateTime<Tz> {
-    match w {
-        When::Date(d) => crate::ical::time::localize(display, d.and_time(NaiveTime::MIN)),
-        When::DateTime(dt) => dt.with_timezone(&display),
+        (self.start.instant(display), self.end.instant(display))
     }
 }
 
@@ -81,10 +74,7 @@ pub fn recurrence_key(w: When, all_day_series: bool) -> String {
     match (w, all_day_series) {
         (When::Date(d), _) => d.format("%Y%m%d").to_string(),
         (When::DateTime(dt), true) => dt.date_naive().format("%Y%m%d").to_string(),
-        (When::DateTime(dt), false) => dt
-            .with_timezone(&chrono_tz::UTC)
-            .format("%Y%m%dT%H%M%SZ")
-            .to_string(),
+        (When::DateTime(dt), false) => format_utc(dt),
     }
 }
 
@@ -117,10 +107,7 @@ pub fn expand(
         };
     }
 
-    let excluded: HashSet<String> = master
-        .props("EXDATE")
-        .flat_map(|p| parse_when_list(p, tz))
-        .map(|w| recurrence_key(w, all_day))
+    let excluded: HashSet<String> = excluded_keys(master, tz, all_day)
         .chain(overridden.iter().cloned())
         .collect();
 
@@ -141,23 +128,45 @@ pub fn expand(
         .collect()
 }
 
+/// The recurrence ids named by the component's EXDATEs.
+fn excluded_keys<'a>(
+    c: &'a Component,
+    tz: &'a TzResolver,
+    all_day: bool,
+) -> impl Iterator<Item = String> + 'a {
+    c.props("EXDATE")
+        .flat_map(move |p| parse_when_list(p, tz))
+        .map(move |w| recurrence_key(w, all_day))
+}
+
+/// A value as the rrule crate sees it in `series_tz` (dates as UTC midnights).
+fn to_series(w: When, series_tz: rrule::Tz) -> DateTime<rrule::Tz> {
+    match w {
+        When::Date(d) => series_tz.from_utc_datetime(&d.and_time(NaiveTime::MIN)),
+        When::DateTime(dt) => dt.with_timezone(&series_tz),
+    }
+}
+
+/// An expanded instant back in the form of `like`: a date, or a time in `like`'s zone.
+fn from_series(d: DateTime<rrule::Tz>, like: When) -> When {
+    match like {
+        When::Date(_) => When::Date(d.date_naive()),
+        When::DateTime(dt) => When::DateTime(d.with_timezone(&dt.timezone())),
+    }
+}
+
 /// The recurrence set of `master` anchored at `start`, in the zone it expands in.
 fn rule_set(
     master: &Component,
     start: When,
     tz: &TzResolver,
 ) -> Result<(rrule::Tz, RRuleSet), String> {
-    let (series_tz, dtstart) = match start {
+    let series_tz = match start {
         // All-day series are expanded as UTC midnights and mapped back to dates.
-        When::Date(d) => (
-            rrule::Tz::UTC,
-            rrule::Tz::UTC.from_utc_datetime(&d.and_time(NaiveTime::MIN)),
-        ),
-        When::DateTime(dt) => {
-            let z = rrule::Tz::Tz(dt.timezone());
-            (z, dt.with_timezone(&z))
-        }
+        When::Date(_) => rrule::Tz::UTC,
+        When::DateTime(dt) => rrule::Tz::Tz(dt.timezone()),
     };
+    let dtstart = to_series(start, series_tz);
 
     let mut set = RRuleSet::new(dtstart);
     let mut has_rule = false;
@@ -177,11 +186,7 @@ fn rule_set(
         set = set.rdate(dtstart);
     }
     for w in master.props("RDATE").flat_map(|p| parse_when_list(p, tz)) {
-        let d = match w {
-            When::Date(d) => series_tz.from_utc_datetime(&d.and_time(NaiveTime::MIN)),
-            When::DateTime(dt) => dt.with_timezone(&series_tz),
-        };
-        set = set.rdate(d);
+        set = set.rdate(to_series(w, series_tz));
     }
     Ok((series_tz, set))
 }
@@ -190,25 +195,15 @@ fn rule_set(
 /// series start), skipping EXDATEs. `None` when the series has ended.
 pub fn next_after(c: &Component, anchor: When, tz: &TzResolver) -> Result<Option<When>, String> {
     let all_day = matches!(anchor, When::Date(_));
-    let excluded: HashSet<String> = c
-        .props("EXDATE")
-        .flat_map(|p| parse_when_list(p, tz))
-        .map(|w| recurrence_key(w, all_day))
-        .collect();
+    let excluded: HashSet<String> = excluded_keys(c, tz, all_day).collect();
     let (series_tz, set) = rule_set(c, anchor, tz)?;
-    let after = match anchor {
-        When::Date(d) => series_tz.from_utc_datetime(&d.and_time(NaiveTime::MIN)),
-        When::DateTime(dt) => dt.with_timezone(&series_tz),
-    } + TimeDelta::seconds(1);
+    let after = to_series(anchor, series_tz) + TimeDelta::seconds(1);
     Ok(set
         .after(after)
         .all(64)
         .dates
         .into_iter()
-        .map(|d| match anchor {
-            When::Date(_) => When::Date(d.date_naive()),
-            When::DateTime(dt) => When::DateTime(d.with_timezone(&dt.timezone())),
-        })
+        .map(|d| from_series(d, anchor))
         .find(|w| !excluded.contains(&recurrence_key(*w, all_day))))
 }
 
@@ -239,10 +234,7 @@ fn occurrence_starts(
     Ok(result
         .dates
         .into_iter()
-        .map(|d| match span.start {
-            When::Date(_) => When::Date(d.date_naive()),
-            When::DateTime(dt) => When::DateTime(d.with_timezone(&dt.timezone())),
-        })
+        .map(|d| from_series(d, span.start))
         .collect())
 }
 
@@ -265,22 +257,21 @@ fn normalize_until(rule: &str, start: When) -> String {
                     // Inclusive of the whole UNTIL day.
                     When::Date(_) => chrono_tz::UTC
                         .from_utc_datetime(&d.and_hms_opt(23, 59, 59).expect("valid time")),
-                    When::DateTime(dt) => crate::ical::time::localize(
-                        dt.timezone(),
-                        d.and_hms_opt(23, 59, 59).expect("valid time"),
-                    )
-                    .with_timezone(&chrono_tz::UTC),
+                    When::DateTime(dt) => {
+                        localize(dt.timezone(), d.and_hms_opt(23, 59, 59).expect("valid time"))
+                            .with_timezone(&chrono_tz::UTC)
+                    }
                 }
             } else if let Ok(ndt) = chrono::NaiveDateTime::parse_from_str(value, "%Y%m%dT%H%M%S") {
                 let zone = match start {
                     When::DateTime(dt) => dt.timezone(),
                     When::Date(_) => chrono_tz::UTC,
                 };
-                crate::ical::time::localize(zone, ndt).with_timezone(&chrono_tz::UTC)
+                localize(zone, ndt).with_timezone(&chrono_tz::UTC)
             } else {
                 return part.to_owned();
             };
-            format!("UNTIL={}", until_utc.format("%Y%m%dT%H%M%SZ"))
+            format!("UNTIL={}", format_utc(until_utc))
         })
         .collect::<Vec<_>>()
         .join(";")

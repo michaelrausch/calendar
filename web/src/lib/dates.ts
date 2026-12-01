@@ -24,8 +24,38 @@ export const isDateOnly = (s: string) => !s.includes('T');
 
 /** Today in the configured zone, as `YYYY-MM-DD`. */
 export function todayIn(timeZone: string): string {
-	// en-CA formats as YYYY-MM-DD.
-	return new Intl.DateTimeFormat('en-CA', { timeZone }).format(new Date());
+	return wallClock(timeZone).date;
+}
+
+export interface WallClock {
+	/** `YYYY-MM-DDTHH:MM:SS`, comparable with the API's strings. */
+	local: string;
+	/** `YYYY-MM-DD` */
+	date: string;
+	hour: number;
+	minute: number;
+}
+
+/** What the wall clock in `timeZone` (default: the browser's) shows at instant `at`. */
+export function wallClock(timeZone: string | undefined, at: number | Date = Date.now()): WallClock {
+	const parts = new Intl.DateTimeFormat('en-CA', {
+		timeZone,
+		year: 'numeric',
+		month: '2-digit',
+		day: '2-digit',
+		hour: '2-digit',
+		minute: '2-digit',
+		second: '2-digit',
+		hourCycle: 'h23'
+	}).formatToParts(new Date(at));
+	const get = (t: string) => parts.find((p) => p.type === t)?.value ?? '00';
+	const date = `${get('year')}-${get('month')}-${get('day')}`;
+	return {
+		local: `${date}T${get('hour')}:${get('minute')}:${get('second')}`,
+		date,
+		hour: Number(get('hour')),
+		minute: Number(get('minute'))
+	};
 }
 
 /** The instant when the wall clock in `timeZone` shows `minutes` past midnight on `date`. */

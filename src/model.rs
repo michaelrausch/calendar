@@ -1,10 +1,13 @@
 //! Shapes shared by the event and task APIs.
 
-use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, TimeDelta};
+use chrono::{DateTime, NaiveDate, NaiveDateTime, TimeDelta};
 use chrono_tz::Tz;
 use serde::{Serialize, Serializer};
 
-use crate::ical::time::{When, localize};
+use crate::ical::{
+    Property,
+    time::{When, localize},
+};
 
 /// A wall-clock value in the configured zone, as the API sends it:
 /// `"2026-12-01"` for all-day values, `"2026-12-01T09:00:00"` otherwise.
@@ -36,8 +39,20 @@ impl Local {
     /// The instant this value starts at in the display zone (dates start at midnight).
     pub fn instant(self, display: Tz) -> DateTime<Tz> {
         match self {
-            Local::Date(d) => localize(display, d.and_time(NaiveTime::MIN)),
+            Local::Date(d) => When::Date(d).instant(display),
             Local::DateTime(dt) => localize(display, dt),
+        }
+    }
+
+    /// The property as this app writes it: `VALUE=DATE` for dates, local time
+    /// with `TZID=<zone>` otherwise.
+    pub fn to_property(self, name: &str, tz: Tz) -> Property {
+        match self {
+            Local::Date(d) => {
+                Property::new(name, d.format("%Y%m%d").to_string()).with_param("VALUE", "DATE")
+            }
+            Local::DateTime(dt) => Property::new(name, dt.format("%Y%m%dT%H%M%S").to_string())
+                .with_param("TZID", tz.name()),
         }
     }
 }

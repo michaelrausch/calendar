@@ -2,6 +2,7 @@
 	import type { CalendarInfo, Todo } from '#lib/types.ts';
 	import { addDays, formatDate, formatTime, isDateOnly } from '#lib/dates.ts';
 	import { parseQuickAdd, type Now, type QuickAdd } from '#lib/quickadd.ts';
+	import { isOpen } from '#lib/todos.ts';
 
 	interface Props {
 		todos: Todo[];
@@ -72,7 +73,7 @@
 	};
 
 	function groupOf(t: Todo): GroupKey {
-		if (t.status === 'COMPLETED' || t.status === 'CANCELLED') return 'done';
+		if (!isOpen(t)) return 'done';
 		if (!t.due) return 'none';
 		const day = t.due.slice(0, 10);
 		if (day < today) return 'overdue';

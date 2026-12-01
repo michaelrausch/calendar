@@ -13,6 +13,7 @@ use crate::{
     },
     model::{Local, ObjectRef, Range},
     recurrence::{self, Span, recurrence_key},
+    share,
 };
 
 #[derive(Debug, Clone, Serialize)]
@@ -42,7 +43,7 @@ pub struct Occurrence {
 /// All occurrences of all VEVENTs in one calendar object that overlap `range`.
 pub fn occurrences(cal: &Component, obj: ObjectRef, display: Tz, range: &Range) -> Vec<Occurrence> {
     let tz = TzResolver::new(display, cal);
-    let share_url = crate::share::token_of(cal).map(|t| crate::share::share_path(obj.calendar, obj.resource, &t));
+    let share_url = share::token_of(cal).map(|t| share::share_path(obj.calendar, obj.resource, &t));
 
     // One object normally holds one UID: a master plus any overridden instances.
     let mut series: BTreeMap<String, (Option<&Component>, Vec<&Component>)> = BTreeMap::new();
@@ -59,6 +60,12 @@ pub fn occurrences(cal: &Component, obj: ObjectRef, display: Tz, range: &Range) 
 
     let mut out = Vec::new();
     for (uid, (master, overrides)) in series {
+        let ctx = Ctx {
+            obj,
+            uid: &uid,
+            display,
+            share_url: &share_url,
+        };
         let master_span = master.and_then(|m| Span::of(m, "DTEND", &tz));
         let all_day_series = master_span.is_some_and(|s| s.is_all_day());
 
@@ -75,7 +82,7 @@ pub fn occurrences(cal: &Component, obj: ObjectRef, display: Tz, range: &Range) 
         if let (Some(master), Some(span)) = (master, master_span) {
             let recurring = recurrence::is_recurring(master);
             for (key, span) in recurrence::expand(master, span, &tz, range, &overridden) {
-                out.push(occurrence(master, obj, &uid, span, key, recurring, display, &share_url));
+                out.push(ctx.occurrence(master, span, key, recurring));
             }
         }
 
@@ -92,41 +99,47 @@ pub fn occurrences(cal: &Component, obj: ObjectRef, display: Tz, range: &Range) 
             let (s, e) = span.instants(display);
             if range.overlaps(s, e) {
                 let key = key.unwrap_or_else(|| recurrence_key(span.start, all_day_series));
-                out.push(occurrence(ov, obj, &uid, span, key, true, display, &share_url));
+                out.push(ctx.occurrence(ov, span, key, true));
             }
         }
     }
     out
 }
 
-#[allow(clippy::too_many_arguments)]
-fn occurrence(
-    ev: &Component,
-    obj: ObjectRef,
-    uid: &str,
-    span: Span,
-    key: String,
-    recurring: bool,
+/// What every occurrence of one series shares.
+struct Ctx<'a> {
+    obj: ObjectRef<'a>,
+    uid: &'a str,
     display: Tz,
-    share_url: &Option<String>,
-) -> Occurrence {
-    Occurrence {
-        id: format!("{}/{}/{}", obj.calendar, obj.resource, key),
-        calendar: obj.calendar.to_owned(),
-        resource: obj.resource.to_owned(),
-        uid: uid.to_owned(),
-        recurrence_id: recurring.then_some(key),
-        title: ev.text("SUMMARY").unwrap_or_default(),
-        location: ev.text("LOCATION"),
-        description: ev.text("DESCRIPTION"),
-        start: Local::from_when(span.start, display),
-        end: Local::from_when(span.end, display),
-        all_day: span.is_all_day(),
-        recurring,
-        status: ev.text("STATUS").map(|s| s.to_ascii_uppercase()),
-        etag: obj.etag.map(str::to_owned),
-        share_url: share_url.clone(),
-        sort_key: span.instants(display).0,
+    share_url: &'a Option<String>,
+}
+
+impl Ctx<'_> {
+    fn occurrence(&self, ev: &Component, span: Span, key: String, recurring: bool) -> Occurrence {
+        let Ctx {
+            obj,
+            uid,
+            display,
+            share_url,
+        } = *self;
+        Occurrence {
+            id: format!("{}/{}/{}", obj.calendar, obj.resource, key),
+            calendar: obj.calendar.to_owned(),
+            resource: obj.resource.to_owned(),
+            uid: uid.to_owned(),
+            recurrence_id: recurring.then_some(key),
+            title: ev.text("SUMMARY").unwrap_or_default(),
+            location: ev.text("LOCATION"),
+            description: ev.text("DESCRIPTION"),
+            start: Local::from_when(span.start, display),
+            end: Local::from_when(span.end, display),
+            all_day: span.is_all_day(),
+            recurring,
+            status: ev.text("STATUS").map(|s| s.to_ascii_uppercase()),
+            etag: obj.etag.map(str::to_owned),
+            share_url: share_url.clone(),
+            sort_key: span.instants(display).0,
+        }
     }
 }
 

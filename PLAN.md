@@ -99,6 +99,9 @@ The JSON handlers.
 
 ### API
 
+> This is the target design. What exists today is listed in the README's API table
+> (for example, edits use `PATCH`, and calendar management isn't built yet).
+
 Times in the API are local times in the configured zone, written like `2026-12-01T09:00`. All-day items use plain dates like `2026-12-01`.
 
 ```
@@ -147,7 +150,8 @@ DELETE /api/todos/:cal/:uid              If-Match
 ```
 calendar/
   Cargo.toml
-  src/{main.rs, config.rs, auth/, caldav/, ical/, recurrence/, api/}
+  src/{main.rs, config.rs, auth.rs, caldav/, ical/, recurrence.rs,
+       events/, todos/, edit.rs, share/, api/, weather.rs}
   web/                      SvelteKit app → web/build (embedded in release)
   dev/docker-compose.yml    Radicale (+ optional PocketID) for local dev
   config.example.toml

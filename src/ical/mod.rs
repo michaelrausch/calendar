@@ -110,6 +110,21 @@ impl Component {
         }
     }
 
+    /// The first `name` child that isn't an overridden instance (no
+    /// RECURRENCE-ID): the item itself, or the master of a series.
+    pub fn master(&self, name: &str) -> Option<&Component> {
+        self.components
+            .iter()
+            .find(|c| c.name.eq_ignore_ascii_case(name) && c.prop("RECURRENCE-ID").is_none())
+    }
+
+    /// Mutable [`Component::master`].
+    pub fn master_mut(&mut self, name: &str) -> Option<&mut Component> {
+        self.components
+            .iter_mut()
+            .find(|c| c.name.eq_ignore_ascii_case(name) && c.prop("RECURRENCE-ID").is_none())
+    }
+
     pub fn children_mut<'a>(
         &'a mut self,
         name: &'a str,
@@ -180,6 +195,14 @@ impl Property {
         line.push_str(&self.value);
         line
     }
+}
+
+/// An empty VCALENDAR carrying VERSION and PRODID.
+pub fn new_calendar(prodid: &str) -> Component {
+    let mut cal = Component::new("VCALENDAR");
+    cal.properties.push(Property::new("VERSION", "2.0"));
+    cal.properties.push(Property::new("PRODID", prodid));
+    cal
 }
 
 /// Parse an iCalendar object and return its (first) VCALENDAR.

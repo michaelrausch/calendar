@@ -9,6 +9,7 @@ use tokio::sync::OnceCell;
 use url::Url;
 
 use self::xml::{APPLE_ICAL, CALDAV, CALSERVER, DAV, DavResponse};
+use crate::ical::time::format_utc;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -30,11 +31,22 @@ pub enum Error {
     NotFound,
 }
 
+/// Which kind of item a calendar holds (or a query asks for).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
-pub enum Component {
+pub enum ComponentKind {
     Event,
     Todo,
+}
+
+impl ComponentKind {
+    /// The iCalendar component name, e.g. `VEVENT`.
+    pub fn ical_name(self) -> &'static str {
+        match self {
+            ComponentKind::Event => "VEVENT",
+            ComponentKind::Todo => "VTODO",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -46,7 +58,7 @@ pub struct Calendar {
     pub name: String,
     pub color: Option<String>,
     pub description: Option<String>,
-    pub components: Vec<Component>,
+    pub components: Vec<ComponentKind>,
     pub ctag: Option<String>,
 }
 
@@ -171,12 +183,12 @@ impl CalDavClient {
             Some(set) => set
                 .children_named(CALDAV, "comp")
                 .filter_map(|c| match c.attr("name") {
-                    Some("VEVENT") => Some(Component::Event),
-                    Some("VTODO") => Some(Component::Todo),
+                    Some("VEVENT") => Some(ComponentKind::Event),
+                    Some("VTODO") => Some(ComponentKind::Todo),
                     _ => None,
                 })
                 .collect(),
-            None => vec![Component::Event, Component::Todo],
+            None => vec![ComponentKind::Event, ComponentKind::Todo],
         };
 
         Ok(Calendar {
@@ -211,9 +223,7 @@ impl CalDavClient {
     ) -> Result<Vec<DavResponse>, Error> {
         let method = Method::from_bytes(method).expect("valid method");
         let resp = self
-            .http
-            .request(method.clone(), url.clone())
-            .basic_auth(&self.username, Some(&self.password))
+            .request(method.clone(), url)
             .header("Depth", depth.to_string())
             .header(header::CONTENT_TYPE, "application/xml; charset=utf-8")
             .body(body)
@@ -228,6 +238,13 @@ impl CalDavClient {
                 status,
             }),
         }
+    }
+
+    /// A request to Radicale, authenticated as the service account.
+    fn request(&self, method: Method, url: &Url) -> reqwest::RequestBuilder {
+        self.http
+            .request(method, url.clone())
+            .basic_auth(&self.username, Some(&self.password))
     }
 
     /// URL of a calendar collection from its API id.
@@ -254,12 +271,7 @@ impl CalDavClient {
         resource: &str,
     ) -> Result<CalendarObject, Error> {
         let url = self.object_url(calendar, resource).await?;
-        let resp = self
-            .http
-            .get(url.clone())
-            .basic_auth(&self.username, Some(&self.password))
-            .send()
-            .await?;
+        let resp = self.request(Method::GET, &url).send().await?;
         let resp = check(resp, Method::GET, &url)?;
         let etag = etag_of(&resp);
         Ok(CalendarObject {
@@ -279,9 +291,7 @@ impl CalDavClient {
     ) -> Result<Option<String>, Error> {
         let url = self.object_url(calendar, resource).await?;
         let req = self
-            .http
-            .put(url.clone())
-            .basic_auth(&self.username, Some(&self.password))
+            .request(Method::PUT, &url)
             .header(header::CONTENT_TYPE, "text/calendar; charset=utf-8")
             .body(data);
         let req = match precondition {
@@ -300,9 +310,7 @@ impl CalDavClient {
     ) -> Result<(), Error> {
         let url = self.object_url(calendar, resource).await?;
         let req = self
-            .http
-            .delete(url.clone())
-            .basic_auth(&self.username, Some(&self.password))
+            .request(Method::DELETE, &url)
             .header(header::IF_MATCH, etag);
         check(req.send().await?, Method::DELETE, &url)?;
         Ok(())
@@ -320,9 +328,7 @@ impl CalDavClient {
         let dst = self.object_url(to, resource).await?;
         let method = Method::from_bytes(b"MOVE").expect("valid method");
         let mut req = self
-            .http
-            .request(method.clone(), src.clone())
-            .basic_auth(&self.username, Some(&self.password))
+            .request(method.clone(), &src)
             .header("Destination", dst.as_str())
             .header("Overwrite", "F");
         if let Some(etag) = etag {
@@ -337,20 +343,17 @@ impl CalDavClient {
     pub async fn query(
         &self,
         calendar_id: &str,
-        component: Component,
+        component: ComponentKind,
         range: Option<(DateTime<Utc>, DateTime<Utc>)>,
     ) -> Result<Vec<CalendarObject>, Error> {
         let url = self.calendar_url(calendar_id).await?;
-        let comp = match component {
-            Component::Event => "VEVENT",
-            Component::Todo => "VTODO",
-        };
+        let comp = component.ical_name();
         let time_range = range
             .map(|(start, end)| {
                 format!(
                     r#"<c:time-range start="{}" end="{}"/>"#,
-                    start.format("%Y%m%dT%H%M%SZ"),
-                    end.format("%Y%m%dT%H%M%SZ")
+                    format_utc(start),
+                    format_utc(end)
                 )
             })
             .unwrap_or_default();

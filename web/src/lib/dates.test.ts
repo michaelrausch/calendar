@@ -1,5 +1,18 @@
 import { describe, expect, it } from 'vitest';
-import { zonedTime } from './dates.ts';
+import { wallClock, zonedTime } from './dates.ts';
+
+describe('wallClock', () => {
+	it('reads the clock in a zone', () => {
+		const at = Date.UTC(2026, 10, 30, 11, 5, 9); // 2026-12-01 00:05:09 in Auckland (NZDT)
+		expect(wallClock('Pacific/Auckland', at)).toEqual({
+			local: '2026-12-01T00:05:09',
+			date: '2026-12-01',
+			hour: 0,
+			minute: 5
+		});
+		expect(wallClock('America/New_York', at).local).toBe('2026-11-30T06:05:09');
+	});
+});
 
 describe('zonedTime', () => {
 	it('finds the instant for a wall-clock time in a zone', () => {

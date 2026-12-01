@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use chrono::{DateTime, NaiveDate, NaiveDateTime, TimeDelta, TimeZone};
+use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, TimeDelta, TimeZone};
 use chrono_tz::Tz;
 
 use super::{Component, Property};
@@ -15,6 +15,16 @@ pub enum When {
     /// A point in time, kept in the zone it was written in (so recurrence
     /// expansion follows that zone's DST rules).
     DateTime(DateTime<Tz>),
+}
+
+impl When {
+    /// The instant in the display zone; dates start at local midnight there.
+    pub fn instant(self, display: Tz) -> DateTime<Tz> {
+        match self {
+            When::Date(d) => localize(display, d.and_time(NaiveTime::MIN)),
+            When::DateTime(dt) => dt.with_timezone(&display),
+        }
+    }
 }
 
 /// Maps TZIDs found in a calendar object to IANA zones.
@@ -123,6 +133,21 @@ pub fn localize(zone: Tz, ndt: NaiveDateTime) -> DateTime<Tz> {
         }
     }
     zone.from_utc_datetime(&ndt)
+}
+
+/// An instant in the UTC DATE-TIME form, `YYYYMMDDTHHMMSSZ`.
+pub fn format_utc<Z: TimeZone>(t: DateTime<Z>) -> String {
+    t.with_timezone(&chrono::Utc)
+        .format("%Y%m%dT%H%M%SZ")
+        .to_string()
+}
+
+/// The calendar date of a DATE or DATE-TIME (in the zone it was written in).
+pub fn date_of(w: When) -> NaiveDate {
+    match w {
+        When::Date(d) => d,
+        When::DateTime(dt) => dt.date_naive(),
+    }
 }
 
 /// Parse an RFC 5545 DURATION such as `PT1H30M`, `P1D`, `-PT15M`, `P2W`.

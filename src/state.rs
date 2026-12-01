@@ -7,6 +7,7 @@ use crate::{
     auth::Oidc,
     caldav::CalDavClient,
     config::{Config, Location, Shortcut},
+    weather::Weather,
 };
 
 #[derive(Clone)]
@@ -19,10 +20,7 @@ pub struct Inner {
     pub location: Option<Location>,
     pub shortcuts: Vec<Shortcut>,
     pub secure_cookies: bool,
-    /// For outside services (the weather).
-    pub http: reqwest::Client,
-    /// Last forecast from Open-Meteo and when it was fetched.
-    pub weather: tokio::sync::Mutex<Option<(std::time::Instant, serde_json::Value)>>,
+    pub weather: Weather,
 }
 
 impl AppState {
@@ -41,11 +39,7 @@ impl AppState {
             location: config.location,
             shortcuts: config.shortcuts.clone(),
             secure_cookies: config.public_url.scheme() == "https",
-            http: reqwest::Client::builder()
-                .timeout(std::time::Duration::from_secs(10))
-                .build()
-                .context("creating HTTP client")?,
-            weather: tokio::sync::Mutex::new(None),
+            weather: Weather::new(config.location, config.timezone)?,
         })))
     }
 }
