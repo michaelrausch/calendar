@@ -31,7 +31,8 @@ tasks due and the weather. Write 1 to 4 short sentences in the second person abo
 
 What to say, most important first:
 - Anything that needs attention: overdue or high-priority tasks, payments or deadlines due today, events that \
-clash, or no time to travel to an event somewhere else. These are marked in the schedule.
+clash, or no time to travel to an event somewhere else. These are marked in the schedule: only call \
+something a clash when it is marked as one. An event marked free doesn't block time, so overlapping it is fine.
 - Otherwise, simply what's coming up and any useful free stretch.
 - One event starting right after another is normal: say so at most in passing, never as a warning, and don't \
 come back to it. State it plainly (\"Ben and the gym run back to back\") without reassurance: no \"which is \
@@ -152,6 +153,9 @@ pub(super) fn facts(now: NaiveDateTime, events: &[Occurrence], todos: &[crate::t
         if let Some(loc) = o.location.as_deref().filter(|l| !l.is_empty()) {
             s.push_str(&format!(" (at {loc})"));
         }
+        if !o.busy {
+            s.push_str(" (marked free)");
+        }
         s
     };
 
@@ -222,9 +226,19 @@ pub(super) fn facts(now: NaiveDateTime, events: &[Occurrence], todos: &[crate::t
 
 /// The gap to the next event, worded neutrally: events that follow each other
 /// are normal. Only an overlap, or no time to get to a different place, is
-/// worded as a problem.
+/// worded as a problem, and only between two busy events: one marked free
+/// doesn't block time, so overlapping it is fine.
 pub(super) fn gap_note(this: &Occurrence, next: &Occurrence) -> String {
     let minutes = (naive(next.start) - naive(this.end)).num_minutes();
+    if !this.busy || !next.busy {
+        return if minutes < 0 {
+            " — runs alongside the next event (one is marked free, so not a clash)".into()
+        } else if minutes == 0 {
+            " — the next event starts right after".into()
+        } else {
+            format!(" — {} free before the next event", duration_text(minutes))
+        };
+    }
     let place = |o: &Occurrence| {
         o.location
             .as_deref()
@@ -486,7 +500,12 @@ mod tests {
         meeting.location = Some("Office".into());
         assert!(gap_note(&meeting, &gym).contains("no time to travel"));
         gym.start = Local::parse("2026-12-02T14:15").unwrap();
-        assert!(gap_note(&meeting, &gym).contains("clash"));
+        assert!(gap_note(&meeting, &gym).contains("(a clash)"));
+        // An event marked free never clashes, nor needs travel time.
+        gym.busy = false;
+        assert!(gap_note(&meeting, &gym).contains("not a clash"));
+        gym.start = Local::parse("2026-12-02T14:30").unwrap();
+        assert_eq!(gap_note(&meeting, &gym), " — the next event starts right after");
     }
 
     #[test]

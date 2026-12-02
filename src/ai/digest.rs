@@ -43,7 +43,8 @@ don't list every event: write 1 to 3 short sentences about tomorrow, then a shor
 const RULES: &str = "\
 What to say, most important first:
 - Anything that needs attention: overdue or high-priority tasks, payments or deadlines, events that clash, or \
-no time to travel to an event somewhere else. These are marked in the schedule.
+no time to travel to an event somewhere else. These are marked in the schedule: only call something a \
+clash when it is marked as one. An event marked free doesn't block time, so overlapping it is fine.
 - Otherwise, how the day starts (the first event and its time) and any useful free stretch.
 - One event right after another is normal: mention it at most in passing, never as a warning.
 - Gaps are worked out for you: use them exactly as given and never calculate gaps or durations yourself.
@@ -160,6 +161,9 @@ fn tomorrow_facts(today: NaiveDate, events: &[Occurrence], todos: &[Todo]) -> St
         let timed: Vec<&Occurrence> = day.iter().copied().filter(|o| !o.all_day).collect();
         for o in &day {
             out.push_str(&format!("- {}", event_line(o)));
+            if !o.busy {
+                out.push_str(" (marked free)");
+            }
             if !o.all_day
                 && let Some(i) = timed.iter().position(|t| std::ptr::eq(*t, *o))
                 && let Some(next) = timed.get(i + 1)
