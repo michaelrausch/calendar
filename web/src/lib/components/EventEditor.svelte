@@ -1,6 +1,9 @@
 <script lang="ts">
-	import type { CalendarInfo } from '#lib/types.ts';
-	import { draftError, shiftEnd, type Draft } from '#lib/draft.ts';
+	import { api } from '#lib/api.ts';
+	import { describe } from '#lib/actions.ts';
+	import { formatDate, formatTime, parseLocal } from '#lib/dates.ts';
+	import type { CalendarInfo, Parsed, TimeSuggestion } from '#lib/types.ts';
+	import { draftError, draftForRange, draftTimes, shiftEnd, type Draft } from '#lib/draft.ts';
 
 	interface Props {
 		draft: Draft | null;
@@ -10,8 +13,58 @@
 		/** Persist the draft; throw to show an error and keep the editor open. */
 		onsave: (d: Draft) => Promise<void>;
 		ondelete: (d: Draft) => Promise<void>;
+		/** Offer the AI helpers (describe it, suggest times, write notes). */
+		ai?: boolean;
+		/** The description held more than one event, or tasks: review them elsewhere. */
+		onparsed?: (p: Parsed) => void;
 	}
-	let { draft, calendars, colorOf, onclose, onsave, ondelete }: Props = $props();
+	let { draft, calendars, colorOf, onclose, onsave, ondelete, ai = false, onparsed }: Props = $props();
+
+	let aiInput: HTMLTextAreaElement | undefined = $state();
+	let aiText = $state('');
+	let parsing = $state(false);
+
+	/** Grow the description box with its text, up to a few lines. */
+	function fitAi() {
+		if (!aiInput) return;
+		aiInput.style.height = 'auto';
+		aiInput.style.height = `${Math.min(aiInput.scrollHeight, 140)}px`;
+	}
+
+	/** Read the description; one event fills in the form, anything more goes to review. */
+	async function aiFill(e?: Event) {
+		e?.preventDefault();
+		if (!d || !aiText.trim() || parsing) return;
+		parsing = true;
+		aiError = null;
+		try {
+			const r = await api.ai.parse(aiText);
+			if (r.events.length === 1 && !r.todos.length) {
+				const ev = r.events[0];
+				const calendar = calendars.some((c) => c.id === ev.calendar) ? ev.calendar : d.calendar;
+				d = {
+					...draftForRange(calendar, ev.start, ev.end, ev.all_day),
+					title: ev.title,
+					location: ev.location,
+					description: ev.description
+				};
+				aiText = '';
+				queueMicrotask(fitAi);
+			} else if (!r.events.length && !r.todos.length) {
+				aiError = "Couldn't find an event in that.";
+			} else {
+				onparsed?.(r);
+			}
+		} catch (err) {
+			aiError = describe(err, 'Could not read that');
+		}
+		parsing = false;
+	}
+
+	let suggestions = $state<TimeSuggestion[] | null>(null);
+	let suggesting = $state(false);
+	let writing = $state(false);
+	let aiError = $state<string | null>(null);
 
 	let dialog: HTMLDialogElement | undefined = $state();
 	let d = $state<Draft | null>(null);
@@ -25,7 +78,77 @@
 		error = null;
 		confirmDelete = false;
 		busy = false;
+		suggestions = null;
+		aiError = null;
+		aiText = '';
+		parsing = false;
 	});
+
+	/** The draft's length in minutes (an hour for all-day drafts). */
+	function durationMinutes(x: Draft): number {
+		if (x.allDay) return 60;
+		const { start, end } = draftTimes(x);
+		const m = Math.round((parseLocal(end).getTime() - parseLocal(start).getTime()) / 60_000);
+		return Math.min(Math.max(m, 15), 12 * 60);
+	}
+
+	async function suggestTimes() {
+		if (!d || suggesting) return;
+		if (!d.title.trim()) {
+			aiError = 'Add a title first, so the suggestions fit the event.';
+			return;
+		}
+		suggesting = true;
+		aiError = null;
+		try {
+			const r = await api.ai.suggestTimes({
+				title: d.title.trim(),
+				location: d.location.trim() || undefined,
+				duration_minutes: durationMinutes(d),
+				from: d.startDate,
+				days: 7
+			});
+			suggestions = r.suggestions;
+			if (!r.suggestions.length) aiError = 'No free time found that week.';
+		} catch (err) {
+			aiError = describe(err, 'Could not suggest times');
+		}
+		suggesting = false;
+	}
+
+	function pick(s: TimeSuggestion) {
+		if (!d) return;
+		d.allDay = false;
+		d.startDate = s.start.slice(0, 10);
+		d.startTime = s.start.slice(11, 16);
+		d.endDate = s.end.slice(0, 10);
+		d.endTime = s.end.slice(11, 16);
+		suggestions = null;
+	}
+
+	async function writeNotes() {
+		if (!d || writing) return;
+		if (!d.title.trim() || timeError) {
+			aiError = 'Add a title and times first.';
+			return;
+		}
+		writing = true;
+		aiError = null;
+		try {
+			const { start, end } = draftTimes(d);
+			const r = await api.ai.describe({
+				title: d.title.trim(),
+				location: d.location.trim() || undefined,
+				start,
+				end,
+				description: d.description.trim() || undefined
+			});
+			d.description = r.description;
+		} catch (err) {
+			aiError = describe(err, 'Could not write the notes');
+		}
+		writing = false;
+	}
 
 	$effect(() => {
 		if (!dialog) return;
@@ -103,13 +226,37 @@
 					class="title"
 					bind:value={d.title}
 					placeholder="Add a title"
-					autofocus
+					autofocus={!(ai && d.mode === 'create')}
 					maxlength="1000"
 					aria-label="Title"
 				/>
 			</header>
 
 			<div class="rows">
+				{#if ai && d.mode === 'create'}
+					<div class="row top describe" class:busy={parsing}>
+						<span class="spark" aria-hidden="true">✦</span>
+						<!-- svelte-ignore a11y_autofocus -->
+						<textarea
+							class="plain"
+							bind:this={aiInput}
+							bind:value={aiText}
+							rows="1"
+							autofocus
+							maxlength="20000"
+							placeholder={parsing ? 'Reading…' : 'Or describe it, or paste an email, and press Enter'}
+							aria-label="Describe the event"
+							oninput={fitAi}
+							onkeydown={(e) => {
+								if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) aiFill(e);
+							}}
+							disabled={parsing}
+						></textarea>
+						{#if aiText.trim() && !parsing}
+							<button type="button" class="text-btn" onclick={aiFill}>Fill in</button>
+						{/if}
+					</div>
+				{/if}
 				<div class="row">
 					<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6" /><path d="M8 4.5V8l2.5 1.5" /></svg>
 					<div class="when">
@@ -159,6 +306,19 @@
 							</div>
 						</div>
 						{#if timeError}<p class="field-error">{timeError}</p>{/if}
+						{#if ai && !d.recurring}
+							<div class="ai-row">
+								<button type="button" class="ai-btn" onclick={suggestTimes} disabled={suggesting}>
+									{suggesting ? 'Looking…' : '✦ Suggest times'}
+								</button>
+								{#each suggestions ?? [] as s (s.start)}
+									<button type="button" class="slot" title={s.reason} onclick={() => pick(s)}>
+										{formatDate(s.start)}, {formatTime(s.start)}
+										<small>{s.reason}</small>
+									</button>
+								{/each}
+							</div>
+						{/if}
 					</div>
 				</div>
 
@@ -191,9 +351,15 @@
 						rows="4"
 						aria-label="Notes"
 					></textarea>
+					{#if ai}
+						<button type="button" class="ai-btn" onclick={writeNotes} disabled={writing} title="Write notes you can share">
+							{writing ? 'Writing…' : '✦ Write'}
+						</button>
+					{/if}
 				</div>
 			</div>
 
+			{#if aiError}<p class="error" role="status">{aiError}</p>{/if}
 			{#if error}<p class="error" role="alert">{error}</p>{/if}
 
 			<footer>
@@ -218,11 +384,13 @@
 		border: 1px solid var(--border);
 		border-radius: 20px;
 		padding: 0;
-		width: min(34rem, calc(100vw - 2rem));
+		width: min(34rem, calc(100vw - 1rem));
+		max-height: calc(100dvh - 1rem);
 		background: var(--surface);
 		color: var(--text);
 		box-shadow: 0 30px 80px -20px rgb(0 0 0 / 0.45);
-		overflow: hidden;
+		overflow-x: hidden;
+		overflow-y: auto;
 	}
 	dialog[open] {
 		animation: pop 0.22s cubic-bezier(0.2, 0.9, 0.3, 1.2);
@@ -472,6 +640,69 @@
 	.danger:hover,
 	.danger.armed {
 		background: color-mix(in srgb, var(--danger) 12%, transparent);
+	}
+	/* The "describe it" row: an ordinary editor row, with ✦ where the others have icons. */
+	.spark {
+		width: 1.05rem;
+		flex: none;
+		text-align: center;
+		color: color-mix(in srgb, var(--cal) 70%, var(--muted));
+		margin-top: 0.35rem;
+	}
+	.describe textarea {
+		max-height: 140px;
+	}
+	.describe.busy textarea {
+		opacity: 0.6;
+	}
+	/* AI actions are quiet text buttons, like links in the form. */
+	.text-btn,
+	.ai-btn {
+		flex: none;
+		border: none;
+		background: none;
+		padding: 0.35rem 0;
+		font: inherit;
+		font-size: 0.8rem;
+		font-weight: 500;
+		color: color-mix(in srgb, var(--cal) 75%, var(--text));
+		cursor: pointer;
+		align-self: flex-start;
+		white-space: nowrap;
+	}
+	.text-btn:hover,
+	.ai-btn:hover:not(:disabled) {
+		text-decoration: underline;
+	}
+	.ai-btn:disabled {
+		color: var(--muted);
+		cursor: default;
+	}
+	.ai-row {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.35rem;
+		align-items: stretch;
+	}
+	.slot {
+		display: flex;
+		flex-direction: column;
+		align-items: flex-start;
+		border: 1px solid var(--border);
+		background: var(--surface-2);
+		color: var(--text);
+		border-radius: 10px;
+		padding: 0.25rem 0.6rem;
+		font-size: 0.8rem;
+		cursor: pointer;
+		text-align: left;
+	}
+	.slot:hover {
+		border-color: var(--cal);
+	}
+	.slot small {
+		color: var(--muted);
+		font-size: 0.7rem;
 	}
 	@media (max-width: 520px) {
 		.hint {

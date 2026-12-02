@@ -2,7 +2,8 @@
 	import type { CalendarInfo, Todo } from '#lib/types.ts';
 	import { addDays, formatDate, formatTime, isDateOnly } from '#lib/dates.ts';
 	import { parseQuickAdd, type Now, type QuickAdd } from '#lib/quickadd.ts';
-	import { isOpen } from '#lib/todos.ts';
+	import { describeRepeat } from '#lib/repeat.ts';
+	import { allTags, childrenOf, isOpen } from '#lib/todos.ts';
 
 	interface Props {
 		todos: Todo[];
@@ -81,10 +82,22 @@
 		return day < addDays(today, 8) ? 'upcoming' : 'later';
 	}
 
+	/** Subtasks by parent UID; a subtask whose parent isn't listed shows on its own. */
+	const children = $derived(childrenOf(todos));
+	const nested = $derived(new Set([...children.values()].flat().map((t) => t.id)));
+	const isNested = (t: Todo) => nested.has(t.id);
+
+	const tags = $derived(allTags(todos));
+	let tagFilter = $state<string | null>(null);
+	const hasTag = (t: Todo, tag: string) => t.categories.some((c) => c.toLowerCase() === tag.toLowerCase());
+	/** A task matches the filter if it or one of its subtasks has the tag. */
+	const matches = (t: Todo): boolean =>
+		!tagFilter || hasTag(t, tagFilter) || (children.get(t.uid) ?? []).some(matches);
+
 	const groups = $derived.by(() => {
 		const map = new Map<GroupKey, Todo[]>();
 		for (const key of Object.keys(labels) as GroupKey[]) map.set(key, []);
-		for (const t of todos) map.get(groupOf(t))!.push(t);
+		for (const t of todos) if (!isNested(t) && matches(t)) map.get(groupOf(t))!.push(t);
 		return [...map].filter(([, items]) => items.length);
 	});
 
@@ -146,16 +159,33 @@
 					</select>
 				{/if}
 			</div>
-			{#if parsed && (parsed.due || parsed.priority)}
+			{#if parsed && (parsed.due || parsed.priority || parsed.repeat || parsed.tags.length)}
 				<div class="preview" aria-live="polite">
 					{#if parsed.due}<span class="pill">{dueLabel(parsed.due)}</span>{/if}
+					{#if parsed.repeat}<span class="pill">↻ {describeRepeat(parsed.repeat)}</span>{/if}
 					{#if parsed.priority}<span class="pill flag {priority(parsed.priority)}">{priority(parsed.priority)}</span>{/if}
+					{#each parsed.tags as tag (tag)}<span class="pill">#{tag}</span>{/each}
 					<span class="hint">↵ to add</span>
 				</div>
 			{:else if !draft}
-				<p class="tip">Try “Pay rent tomorrow !high” or “Call mum fri 5pm”</p>
+				<p class="tip">Try “Pay rent monthly #bills” or “Call mum fri 5pm !high”</p>
 			{/if}
 		</form>
+	{/if}
+
+	{#if tags.length}
+		<div class="tags" role="group" aria-label="Filter by tag">
+			<button type="button" class="chip" class:on={!tagFilter} onclick={() => (tagFilter = null)}>All</button>
+			{#each tags as tag (tag)}
+				<button
+					type="button"
+					class="chip"
+					class:on={tagFilter === tag}
+					aria-pressed={tagFilter === tag}
+					onclick={() => (tagFilter = tagFilter === tag ? null : tag)}>#{tag}</button
+				>
+			{/each}
+		</div>
 	{/if}
 
 	{#if loading && !todos.length}
@@ -165,47 +195,70 @@
 	{:else if !groups.length}
 		<div class="empty">
 			<span class="empty-mark">✓</span>
-			<p>Nothing to do. Enjoy it.</p>
+			<p>{tagFilter ? `Nothing tagged #${tagFilter}.` : 'Nothing to do. Enjoy it.'}</p>
 		</div>
 	{/if}
+
+	{#snippet row(t: Todo, key: GroupKey, depth: number)}
+		{@const ticked = t.status === 'COMPLETED' || completing.has(t.id)}
+		{@const subs = children.get(t.uid) ?? []}
+		<li
+			class:done={!isOpen(t) || completing.has(t.id)}
+			class:sub={depth > 0}
+			style:--cal={colorOf(t.calendar)}
+			style:--depth={depth}
+		>
+			<button
+				type="button"
+				class="check"
+				class:checked={ticked}
+				role="checkbox"
+				aria-checked={ticked}
+				aria-label="{ticked ? 'Mark not done' : 'Mark done'}: {t.title}"
+				onclick={() => oncomplete(t)}
+			>
+				<svg viewBox="0 0 16 16"><path d="m4 8.5 2.5 2.5L12 5.5" /></svg>
+			</button>
+			<button type="button" class="body" onclick={() => onopen(t)}>
+				<span class="title">{t.title || '(untitled)'}</span>
+				{#if t.due || t.priority || t.status === 'IN-PROCESS' || t.recurring || t.categories.length || t.reminders?.length || subs.length}
+					<div class="meta">
+						{#if t.due}<span class="due" class:late={key === 'overdue' && depth === 0}>{dueLabel(t.due)}</span>{/if}
+						{#if t.priority}<span class="flag {priority(t.priority)}" title="{priority(t.priority)} priority"
+								>{priority(t.priority)}</span
+							>{/if}
+						{#if t.status === 'IN-PROCESS'}
+							<span class="progress" title="In progress">
+								<span class="fill" style:width="{t.percent ?? 30}%"></span>
+							</span>
+						{/if}
+						{#if t.recurring}<span class="icon" title={describeRepeat(t.repeat)}>↻</span>{/if}
+						{#if t.reminders?.length}
+							<span class="icon" title="{t.reminders.length} reminder{t.reminders.length === 1 ? '' : 's'}">
+								<svg viewBox="0 0 16 16" aria-hidden="true"
+									><path d="M4 11V7a4 4 0 0 1 8 0v4l1 1.5H3zM6.5 14h3" /></svg
+								>
+							</span>
+						{/if}
+						{#if subs.length}
+							<span class="icon" title="Subtasks">{subs.filter((s) => !isOpen(s)).length}/{subs.length}</span>
+						{/if}
+						{#each t.categories as c, i (i)}<span class="tag">#{c}</span>{/each}
+					</div>
+				{/if}
+			</button>
+		</li>
+		{#each subs as s (s.id)}
+			{@render row(s, key, depth + 1)}
+		{/each}
+	{/snippet}
 
 	{#each groups as [key, items] (key)}
 		<section class="group {key}">
 			<h3>{labels[key]} <span class="count">{items.length}</span></h3>
 			<ul>
 				{#each items as t (t.id)}
-					{@const ticked = t.status === 'COMPLETED' || completing.has(t.id)}
-					<li class:done={key === 'done' || completing.has(t.id)} style:--cal={colorOf(t.calendar)}>
-						<button
-							type="button"
-							class="check"
-							class:checked={ticked}
-							role="checkbox"
-							aria-checked={ticked}
-							aria-label="{ticked ? 'Mark not done' : 'Mark done'}: {t.title}"
-							onclick={() => oncomplete(t)}
-						>
-							<svg viewBox="0 0 16 16"><path d="m4 8.5 2.5 2.5L12 5.5" /></svg>
-						</button>
-						<button type="button" class="body" onclick={() => onopen(t)}>
-							<span class="title">{t.title || '(untitled)'}</span>
-							{#if t.due || t.priority || t.status === 'IN-PROCESS' || t.recurring || t.categories.length}
-								<div class="meta">
-									{#if t.due}<span class="due" class:late={key === 'overdue'}>{dueLabel(t.due)}</span>{/if}
-									{#if t.priority}<span class="flag {priority(t.priority)}" title="{priority(t.priority)} priority"
-											>{priority(t.priority)}</span
-										>{/if}
-									{#if t.status === 'IN-PROCESS'}
-										<span class="progress" title="In progress">
-											<span class="fill" style:width="{t.percent ?? 30}%"></span>
-										</span>
-									{/if}
-									{#if t.recurring}<span title="Repeats">↻</span>{/if}
-									{#each t.categories as c (c)}<span class="tag">#{c}</span>{/each}
-								</div>
-							{/if}
-						</button>
-					</li>
+					{@render row(t, key, 0)}
 				{/each}
 			</ul>
 		</section>
@@ -321,6 +374,55 @@
 	}
 	li:hover {
 		background: var(--hover);
+	}
+	li.sub {
+		margin-left: calc(var(--depth) * 1.3rem);
+		padding-top: 0.35rem;
+		padding-bottom: 0.35rem;
+		border-left: 1.5px solid var(--border);
+		border-radius: 0 10px 10px 0;
+	}
+	li.sub .check {
+		width: 1rem;
+		height: 1rem;
+	}
+	.icon {
+		display: inline-flex;
+		align-items: center;
+		font-variant-numeric: tabular-nums;
+	}
+	.icon svg {
+		width: 0.8rem;
+		height: 0.8rem;
+		fill: none;
+		stroke: currentColor;
+		stroke-width: 1.5;
+		stroke-linejoin: round;
+		stroke-linecap: round;
+	}
+	.tags {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.3rem;
+		margin-top: -0.4rem;
+	}
+	.chip {
+		border: 1px solid var(--border);
+		background: none;
+		color: var(--muted);
+		border-radius: 999px;
+		padding: 0.15rem 0.6rem;
+		font: inherit;
+		font-size: 0.72rem;
+		cursor: pointer;
+	}
+	.chip:hover {
+		color: var(--text);
+	}
+	.chip.on {
+		background: var(--text);
+		border-color: var(--text);
+		color: var(--surface);
 	}
 	.quick {
 		display: flex;

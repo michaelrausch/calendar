@@ -2,6 +2,7 @@
 	import { wallClock } from '#lib/dates.ts';
 	import { dayOf } from '#lib/today.ts';
 	import type { Occurrence, Shortcut, Todo, Weather } from '#lib/types.ts';
+	import Briefing from './Briefing.svelte';
 	import TodayHero from './TodayHero.svelte';
 	import TodaySchedule from './TodaySchedule.svelte';
 	import TodaySide from './TodaySide.svelte';
@@ -27,8 +28,11 @@
 		onopentask: (t: Todo) => void;
 		oncomplete: (t: Todo) => void;
 		oncreate: () => void;
+		/** Show the AI briefing. */
+		ai?: boolean;
 	}
 	let {
+		ai = false,
 		today,
 		timezone,
 		now,
@@ -53,6 +57,10 @@
 
 <div class="today">
 	<TodayHero {today} {nowLocal} {weather} {weatherFailed} {hasLocation} lede={day.lede} tally={day.tally} />
+
+	{#if ai}
+		<Briefing {today} {nowLocal} {events} {todos} />
+	{/if}
 
 	<div class="cols">
 		<TodaySchedule
@@ -88,6 +96,10 @@
 		display: flex;
 		flex-direction: column;
 		gap: 1.25rem;
+	}
+	/* This column scrolls; its cards keep their height instead of being squashed to fit. */
+	.today > :global(*) {
+		flex-shrink: 0;
 	}
 	.cols {
 		display: grid;

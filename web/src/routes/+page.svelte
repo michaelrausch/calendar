@@ -17,17 +17,21 @@
 		type CalView,
 		type View
 	} from '#lib/calendarOptions.ts';
-	import { calendarColor } from '#lib/colors.ts';
+	import { Calendars } from '#lib/calendars.svelte.ts';
 	import { addDays, formatTime, isDateOnly, toDate, toLocal, todayIn, wallClock } from '#lib/dates.ts';
 	import { draftForRange, draftFromOccurrence, type Draft } from '#lib/draft.ts';
+	import { Forecast } from '#lib/forecast.svelte.ts';
 	import { handleKey } from '#lib/keys.ts';
 	import { firstName, initials as initialsOf } from '#lib/names.ts';
 	import { KEYS, load, save } from '#lib/storage.ts';
 	import { greeting } from '#lib/sun.ts';
 	import { Theme } from '#lib/theme.svelte.ts';
 	import { toast } from '#lib/toasts.svelte.ts';
-	import { isOpen } from '#lib/todos.ts';
-	import type { CalendarInfo, Me, Occurrence, Todo, Weather } from '#lib/types.ts';
+	import { TodoList } from '#lib/todoList.svelte.ts';
+	import { allTags, childrenOf } from '#lib/todos.ts';
+	import type { Me, Occurrence, Parsed, Todo } from '#lib/types.ts';
+	import AiReview from '#lib/components/AiReview.svelte';
+	import Assistant from '#lib/components/Assistant.svelte';
 	import CalendarHeader from '#lib/components/CalendarHeader.svelte';
 	import CalendarList from '#lib/components/CalendarList.svelte';
 	import EventDetails from '#lib/components/EventDetails.svelte';
@@ -42,35 +46,35 @@
 	import TodayView from '#lib/components/TodayView.svelte';
 
 	let me = $state<Me | null>(null);
-	let calendars = $state<CalendarInfo[]>([]);
 	let error = $state<string | null>(null);
 	let signedOut = $state(false);
 	/** No session (first visit, or it expired): show the sign-in page. */
 	let needsLogin = $state(false);
 
-	const hidden = new SvelteSet<string>(load<string[]>(KEYS.hiddenCalendars, []));
+	const calendars = new Calendars();
+	const todos = new TodoList(calendars.visibleTasks);
+	const forecast = new Forecast(() => !!me?.location);
+
 	let showTasks = $state(load(KEYS.showTasks, true));
 	let showSidebar = $state(false); // only matters on narrow screens
-	let showCompleted = $state(load(KEYS.showCompleted, false));
 
-	let todos = $state<Todo[]>([]);
 	let todayEvents = $state<Occurrence[]>([]);
-	let loadingTodos = $state(false);
 	let loadingEvents = $state(false);
 	let selected = $state<Occurrence | null>(null);
 	let draft = $state<Draft | null>(null);
 	let editingTask = $state<Todo | null>(null);
+	/** The AI features (`[ai]` in the server config). */
+	const ai = $derived(!!me?.ai);
+	/** Several events or tasks read from a description in the event editor, to review. */
+	let reviewing = $state<Parsed | null>(null);
+	let showAssistant = $state(false);
 	/** Tasks shown as ticked while their completion is being saved. */
 	const completing = new SvelteSet<string>();
-	let tasksOnCalendar = $state(load(KEYS.tasksOnCalendar, true));
 	/** The last calendar view (day/week/month/agenda), what event-calendar shows. */
 	let calView = $state<CalView>(((v) => (v === 'today' ? 'timeGridWeek' : v))(load<View>(KEYS.view, 'timeGridWeek')));
 	/** The app opens on the Today overview. */
 	let showToday = $state(true);
 	const view = $derived<View>(showToday ? 'today' : calView);
-	let weather = $state<Weather | null>(null);
-	let weatherFailed = $state(false);
-	let weatherAt = 0;
 	let range = $state({ start: toDate(new Date()), end: addDays(toDate(new Date()), 7) });
 
 	// Ticks every 30s so "today", "up next" and relative times stay current.
@@ -80,10 +84,6 @@
 		return me ? todayIn(me.timezone) : toDate(new Date());
 	});
 
-	const eventCalendars = $derived(calendars.filter((c) => c.components.includes('event')));
-	const taskOnlyCalendars = $derived(calendars.filter((c) => !c.components.includes('event')));
-	const taskCalendars = $derived(calendars.filter((c) => c.components.includes('todo')));
-	const openTaskCount = $derived(todos.filter(isOpen).length);
 	/** "Michael's Calendar", from the first name in the identity provider's profile. */
 	const appTitle = $derived.by(() => {
 		const first = firstName(me?.name);
@@ -98,13 +98,7 @@
 	});
 	const initials = $derived(initialsOf(me?.name ?? me?.email ?? '?', /[\s@.]+/));
 
-	function colorOf(id: string): string {
-		const i = calendars.findIndex((c) => c.id === id);
-		return calendarColor(calendars[i], Math.max(i, 0));
-	}
-	const calendarName = (id: string) => calendars.find((c) => c.id === id)?.name ?? id;
-	const isVisible = (id: string) => !hidden.has(id);
-	const visibleEventCalendars = () => eventCalendars.map((c) => c.id).filter(isVisible);
+	const { colorOf } = calendars;
 
 	const firstDay = localeFirstDay();
 
@@ -135,15 +129,15 @@
 				else selected = occOf(event) ?? null;
 			},
 			// Due tasks as all-day chips; built from the task list already loaded.
-			tasks: (start, end) => (tasksOnCalendar ? taskChips(todos, start, end, colorOf) : []),
+			tasks: (start, end) => (todos.onCalendar ? taskChips(todos.items, start, end, colorOf) : []),
 			events: async (start, end) => {
-				const ids = visibleEventCalendars();
+				const ids = calendars.visibleEvents();
 				const shading = offHours(start, end);
 				if (!ids.length) return shading;
 				try {
 					const occ = await api.events(toLocal(start), toLocal(end), ids);
 					error = null;
-					const color = new Map(calendars.map((c) => [c.id, colorOf(c.id)]));
+					const color = new Map(calendars.all.map((c) => [c.id, colorOf(c.id)]));
 					return [...shading, ...occ.map((o) => occurrenceEvent(o, color.get(o.calendar)))];
 				} catch (e) {
 					error = describe(e, 'Could not load events');
@@ -162,15 +156,8 @@
 
 	// ---- creating, editing, deleting ----
 
-	/** The calendar new events go into: the last one used, if it's still visible. */
-	function defaultCalendar(): string | undefined {
-		const visible = eventCalendars.filter((c) => isVisible(c.id));
-		const last = load<string | null>(KEYS.lastCalendar, null);
-		return (visible.find((c) => c.id === last) ?? visible[0] ?? eventCalendars[0])?.id;
-	}
-
 	function openCreate(start: string, end: string, allDay: boolean) {
-		const calendar = defaultCalendar();
+		const calendar = calendars.defaultCalendar();
 		if (!calendar) {
 			toast('There is no calendar to add events to.', 'error');
 			return;
@@ -223,37 +210,17 @@
 		closeEditor: () => (editingTask = null)
 	});
 
-	/** The list quick-add uses: the last one used, if it's still visible. */
-	const defaultTaskList = $derived.by(() => {
-		const visible = taskCalendars.filter((c) => isVisible(c.id));
-		const last = load<string | null>(KEYS.lastTaskList, null);
-		return (visible.find((c) => c.id === last) ?? visible[0] ?? taskCalendars[0])?.id;
-	});
-
 	/** Wall-clock now in the configured zone, for quick-add's "5pm". */
 	const quickNow = $derived({ date: today, hour: clock.hour, minute: clock.minute });
 
 	function setTasksOnCalendar(show: boolean) {
-		tasksOnCalendar = show;
-		save(KEYS.tasksOnCalendar, show);
+		todos.setOnCalendar(show);
 		cal()?.refetchEvents();
-	}
-
-	/** Some clients leave a raw collection id as the name ("DEFAULT_TASK_CALENDAR_NAME"); make it readable. */
-	function displayName(name: string): string {
-		if (!/^[A-Z0-9_]+$/.test(name) || !name.includes('_')) return name;
-		const words = name
-			.toLowerCase()
-			.split('_')
-			.filter((w) => w && w !== 'default' && w !== 'name' && w !== 'calendar');
-		const text = words.join(' ') || 'calendar';
-		if (text === 'task') return 'Tasks';
-		return text[0].toUpperCase() + text.slice(1);
 	}
 
 	async function loadCalendars() {
 		try {
-			calendars = (await api.calendars()).map((c) => ({ ...c, name: displayName(c.name) }));
+			await calendars.load();
 			error = null;
 		} catch (e) {
 			error = describe(e, 'Could not load calendars');
@@ -261,25 +228,17 @@
 	}
 
 	async function loadTodos() {
-		const ids = taskCalendars.map((c) => c.id).filter(isVisible);
-		if (!ids.length) {
-			todos = [];
-			cal()?.refetchEvents();
-			return;
-		}
-		loadingTodos = true;
 		try {
-			todos = await api.todos(ids, showCompleted ? 'all' : 'open');
-			if (tasksOnCalendar) cal()?.refetchEvents();
+			await todos.load();
+			// The calendar shows due tasks as chips.
+			if (todos.onCalendar) cal()?.refetchEvents();
 		} catch (e) {
 			error = describe(e, 'Could not load tasks');
-		} finally {
-			loadingTodos = false;
 		}
 	}
 
 	async function loadToday() {
-		const ids = visibleEventCalendars();
+		const ids = calendars.visibleEvents();
 		if (!ids.length) {
 			todayEvents = [];
 			return;
@@ -296,15 +255,12 @@
 	async function refresh() {
 		lastRefresh = Date.now();
 		await loadCalendars();
-		if (!tasksOnCalendar) cal()?.refetchEvents(); // otherwise loadTodos does it
-		await Promise.all([loadTodos(), loadToday(), loadWeather()]);
+		if (!todos.onCalendar) cal()?.refetchEvents(); // otherwise loadTodos does it
+		await Promise.all([loadTodos(), loadToday(), forecast.load()]);
 	}
 
 	function toggle(id: string) {
-		if (hidden.has(id)) hidden.delete(id);
-		else hidden.add(id);
-		save(KEYS.hiddenCalendars, [...hidden]);
-		const c = calendars.find((c) => c.id === id);
+		const c = calendars.toggle(id);
 		if (c?.components.includes('event')) {
 			cal()?.refetchEvents();
 			loadToday();
@@ -315,30 +271,15 @@
 	function setView(v: View) {
 		if (v === 'today') {
 			showToday = true;
-			loadWeather();
+			forecast.load();
 			return;
 		}
 		showToday = false;
 		cal()?.setOption('view', v);
 	}
 
-	/** The forecast, refreshed at most every ten minutes (the server caches too). */
-	async function loadWeather(force = false) {
-		if (!me?.location || (!force && Date.now() - weatherAt < 10 * 60_000)) return;
-		weatherAt = Date.now();
-		try {
-			weather = await api.weather();
-			weatherFailed = false;
-		} catch {
-			// Keep any forecast we already have; retry in a minute rather than on every tick.
-			weatherFailed = !weather;
-			weatherAt = Date.now() - 9 * 60_000;
-		}
-	}
-
 	function setShowCompleted(show: boolean) {
-		showCompleted = show;
-		save(KEYS.showCompleted, show);
+		todos.setShowCompleted(show);
 		loadTodos();
 	}
 
@@ -354,7 +295,7 @@
 
 	function onkeydown(e: KeyboardEvent) {
 		handleKey(e, {
-			busy: !!(selected || draft || editingTask),
+			busy: !!(selected || draft || editingTask || reviewing),
 			showToday,
 			shortcuts: me?.shortcuts,
 			prev: () => cal()?.prev(),
@@ -362,7 +303,8 @@
 			gotoToday: () => cal()?.gotoDate(today),
 			setView,
 			refresh,
-			create: openCreateDefault
+			create: openCreateDefault,
+			assistant: ai ? () => (showAssistant = !showAssistant) : undefined
 		});
 	}
 
@@ -378,14 +320,14 @@
 			}
 			await loadCalendars();
 			options = buildOptions(me.timezone);
-			await Promise.all([loadTodos(), loadToday(), loadWeather(true)]);
+			await Promise.all([loadTodos(), loadToday(), forecast.load(true)]);
 			lastRefresh = Date.now();
 		})();
 
 		let lastDay = today;
 		const tick = setInterval(() => {
 			now = Date.now();
-			if (showToday) loadWeather();
+			if (showToday) forecast.load();
 			if (today !== lastDay) {
 				lastDay = today;
 				loadToday();
@@ -444,7 +386,7 @@
 				<span class="logo" aria-hidden="true"></span>
 				<span class="wordmark">{headerGreeting}</span>
 			</div>
-			<div class="loading" class:on={loadingEvents || loadingTodos} aria-hidden="true"></div>
+			<div class="loading" class:on={loadingEvents || todos.loading} aria-hidden="true"></div>
 			<div class="spacer"></div>
 			<SkyControl {theme} />
 			<button type="button" class="icon" title="Refresh (R)" aria-label="Refresh" onclick={refresh}>
@@ -453,7 +395,7 @@
 			<button type="button" class="btn" class:active={showTasks} onclick={toggleTasks}>
 				<svg viewBox="0 0 16 16"><path d="m3 8.5 3 3 7-7" /></svg>
 				Tasks
-				{#if openTaskCount}<span class="badge">{openTaskCount}</span>{/if}
+				{#if todos.openCount}<span class="badge">{todos.openCount}</span>{/if}
 			</button>
 			{#if me}
 				<div class="user">
@@ -493,8 +435,20 @@
 						showSidebar = false;
 					}}
 				/>
-				<CalendarList title="Calendars" calendars={eventCalendars} {colorOf} {isVisible} ontoggle={toggle} />
-				<CalendarList title="Task lists" calendars={taskOnlyCalendars} {colorOf} {isVisible} ontoggle={toggle} />
+				<CalendarList
+					title="Calendars"
+					calendars={calendars.events}
+					{colorOf}
+					isVisible={calendars.isVisible}
+					ontoggle={toggle}
+				/>
+				<CalendarList
+					title="Task lists"
+					calendars={calendars.taskOnly}
+					{colorOf}
+					isVisible={calendars.isVisible}
+					ontoggle={toggle}
+				/>
 				{#if me}<p class="tz">Times shown in {me.timezone.replaceAll('_', ' ')}</p>{/if}
 			</aside>
 
@@ -517,9 +471,9 @@
 							timezone={me.timezone}
 							{now}
 							events={todayEvents}
-							{todos}
-							{weather}
-							{weatherFailed}
+							todos={todos.items}
+							weather={forecast.current}
+							weatherFailed={forecast.failed}
 							hasLocation={!!me.location}
 							shortcuts={me.shortcuts ?? []}
 							{completing}
@@ -528,6 +482,7 @@
 							onopentask={(t) => (editingTask = t)}
 							oncomplete={tasks.toggle}
 							oncreate={openCreateDefault}
+							{ai}
 						/>
 					{/if}
 					<!-- Kept mounted while Today shows, so switching back is instant and keeps its place. -->
@@ -542,16 +497,16 @@
 			{#if showTasks}
 				<aside class="tasks panel">
 					<TaskList
-						{todos}
+						todos={todos.items}
 						{today}
 						now={quickNow}
-						loading={loadingTodos}
-						{showCompleted}
-						lists={taskCalendars}
-						defaultList={defaultTaskList}
+						loading={todos.loading}
+						showCompleted={todos.showCompleted}
+						lists={calendars.tasks}
+						defaultList={calendars.defaultTaskList}
 						{completing}
 						{colorOf}
-						{tasksOnCalendar}
+						tasksOnCalendar={todos.onCalendar}
 						onshowcompleted={setShowCompleted}
 						ontasksoncalendar={setTasksOnCalendar}
 						oncomplete={tasks.toggle}
@@ -565,7 +520,7 @@
 
 	<EventDetails
 		event={selected}
-		{calendarName}
+		calendarName={calendars.nameOf}
 		{colorOf}
 		onclose={() => (selected = null)}
 		onedit={openEdit}
@@ -575,20 +530,65 @@
 	/>
 	<EventEditor
 		{draft}
-		calendars={eventCalendars}
+		calendars={calendars.events}
 		{colorOf}
 		onclose={() => (draft = null)}
 		onsave={events.saveDraft}
 		ondelete={events.deleteDraft}
+		{ai}
+		onparsed={(p) => {
+			draft = null;
+			reviewing = p;
+		}}
 	/>
 	<TaskEditor
 		task={editingTask}
-		lists={taskCalendars}
+		lists={calendars.tasks}
 		{colorOf}
 		onclose={() => (editingTask = null)}
 		onsave={tasks.save}
 		ondelete={tasks.remove}
+		subtasks={editingTask ? (childrenOf(todos.items).get(editingTask.uid) ?? []) : []}
+		parentTitle={todos.byUid(editingTask?.parent)?.title ?? null}
+		knownTags={allTags(todos.items)}
+		oncompletesub={tasks.toggle}
+		onopen={(t) => (editingTask = t)}
+		onopenparent={() => {
+			const parent = todos.byUid(editingTask?.parent);
+			if (parent) editingTask = parent;
+		}}
+		{ai}
+		onchanged={loadTodos}
 	/>
+	{#if ai}
+		<AiReview
+			parsed={reviewing}
+			eventCalendars={calendars.events}
+			taskLists={calendars.tasks}
+			defaultCalendar={calendars.defaultCalendar()}
+			defaultTaskList={calendars.defaultTaskList}
+			{colorOf}
+			onclose={() => (reviewing = null)}
+			onedit={(d) => {
+				selected = null;
+				draft = d;
+			}}
+			onadded={() => {
+				reloadEvents();
+				loadTodos();
+			}}
+		/>
+		<Assistant
+			open={showAssistant}
+			{colorOf}
+			ontoggle={() => (showAssistant = true)}
+			onclose={() => (showAssistant = false)}
+			onchanged={() => {
+				reloadEvents();
+				loadTodos();
+			}}
+		/>
+	{/if}
 	<Toasts />
 {/if}
 
@@ -611,8 +611,10 @@
 		display: flex;
 		align-items: center;
 		gap: 0.55rem;
+		min-width: 0;
 	}
 	.logo {
+		flex: none;
 		width: 1.4rem;
 		height: 1.4rem;
 		border-radius: 7px;
@@ -625,6 +627,10 @@
 		font-family: var(--display);
 		font-size: 1.45rem;
 		letter-spacing: -0.01em;
+		/* One line, always: a long greeting is cut short rather than wrapped. */
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
 	}
 	.loading {
 		width: 6px;
@@ -862,6 +868,41 @@
 		}
 	}
 	@media (max-width: 800px) {
+		.app {
+			padding: 0 max(0.5rem, env(safe-area-inset-right)) max(0.5rem, env(safe-area-inset-bottom))
+				max(0.5rem, env(safe-area-inset-left));
+			gap: 0.5rem;
+		}
+		.top {
+			padding-top: max(0.5rem, env(safe-area-inset-top));
+			gap: 0.25rem;
+		}
+		.brand {
+			min-width: 0;
+		}
+		.wordmark {
+			font-size: 1.2rem;
+		}
+		.btn {
+			padding: 0.38rem 0.7rem;
+		}
+		.icon {
+			width: 2.5rem;
+			height: 2.5rem;
+		}
+		.user {
+			margin-left: 0;
+		}
+		.sidebar,
+		.tasks {
+			top: calc(3.5rem + env(safe-area-inset-top));
+		}
+		.tasks {
+			left: 0.5rem;
+			right: 0.5rem;
+			width: auto;
+			bottom: 0.5rem;
+		}
 		.only-narrow {
 			display: grid;
 		}
@@ -887,6 +928,15 @@
 		}
 		.calendar {
 			padding: 0.75rem 0.5rem 0.25rem;
+		}
+	}
+
+	@media (max-width: 480px) {
+		.wordmark {
+			display: none;
+		}
+		.brand {
+			flex: none;
 		}
 	}
 </style>

@@ -54,12 +54,14 @@ struct Saved {
 
 // ---- events ----
 
-#[derive(Deserialize)]
-struct NewEvent {
+// The request bodies are also what the assistant proposes (`crate::ai`), so they serialize too.
+
+#[derive(Debug, PartialEq, Deserialize, Serialize)]
+pub(crate) struct NewEvent {
     #[serde(flatten)]
-    fields: EventFields,
-    start: String,
-    end: String,
+    pub fields: EventFields,
+    pub start: String,
+    pub end: String,
 }
 
 async fn create_event(
@@ -74,14 +76,17 @@ async fn create_event(
     .await
 }
 
-#[derive(Deserialize)]
-struct EventPatch {
+#[derive(Debug, PartialEq, Deserialize, Serialize)]
+pub(crate) struct EventPatch {
     #[serde(flatten)]
-    fields: EventFields,
-    start: Option<String>,
-    end: Option<String>,
+    pub fields: EventFields,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub start: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub end: Option<String>,
     /// Move the event to this calendar.
-    calendar: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub calendar: Option<String>,
 }
 
 async fn update_event(
@@ -149,12 +154,13 @@ async fn create_todo(
     .await
 }
 
-#[derive(Deserialize)]
-struct TodoPatch {
+#[derive(Debug, PartialEq, Deserialize, Serialize)]
+pub(crate) struct TodoPatch {
     #[serde(flatten)]
-    fields: TodoFields,
+    pub fields: TodoFields,
     /// Move the task to this list.
-    calendar: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub calendar: Option<String>,
 }
 
 async fn update_todo(
@@ -171,9 +177,9 @@ async fn update_todo(
     Ok(Json(saved))
 }
 
-#[derive(Deserialize)]
-struct CompleteBody {
-    done: bool,
+#[derive(Debug, PartialEq, Deserialize, Serialize)]
+pub(crate) struct CompleteBody {
+    pub done: bool,
 }
 
 #[derive(Serialize)]

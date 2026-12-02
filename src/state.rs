@@ -4,6 +4,7 @@ use anyhow::Context;
 use chrono_tz::Tz;
 
 use crate::{
+    ai::Ai,
     auth::Oidc,
     caldav::CalDavClient,
     config::{Config, Location, Shortcut},
@@ -21,6 +22,8 @@ pub struct Inner {
     pub shortcuts: Vec<Shortcut>,
     pub secure_cookies: bool,
     pub weather: Weather,
+    /// The AI features; `None` when `[ai]` isn't configured.
+    pub ai: Option<Ai>,
 }
 
 impl AppState {
@@ -40,6 +43,7 @@ impl AppState {
             shortcuts: config.shortcuts.clone(),
             secure_cookies: config.public_url.scheme() == "https",
             weather: Weather::new(config.location, config.timezone)?,
+            ai: config.ai.as_ref().map(Ai::new).transpose()?,
         })))
     }
 }

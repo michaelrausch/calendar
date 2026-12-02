@@ -242,8 +242,31 @@
 			0 0 0 1px var(--border);
 	}
 	@media (max-width: 760px) {
+		.bar {
+			gap: 0.6rem;
+			padding-bottom: 0.6rem;
+		}
+		.controls {
+			flex-wrap: wrap;
+			width: 100%;
+		}
+		.big {
+			font-size: 2rem;
+		}
+		.small {
+			font-size: 1.2rem;
+		}
+		/* The view switcher takes a row of its own, its tabs sharing the width. */
+		.segmented {
+			order: 1;
+			flex: 1 0 100%;
+			min-width: 0;
+		}
 		.segmented button {
-			padding: 0.32rem 0.6rem;
+			flex: 1 1 0;
+			min-width: 0;
+			padding: 0.4rem 0.25rem;
+			font-size: 0.85rem;
 		}
 	}
 </style>

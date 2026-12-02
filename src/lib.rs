@@ -1,3 +1,4 @@
+pub mod ai;
 pub mod api;
 mod assets;
 pub mod auth;
@@ -14,7 +15,7 @@ pub mod state;
 #[cfg(test)]
 mod test_util;
 pub mod todos;
-mod weather;
+pub mod weather;
 
 use axum::{
     Router,

@@ -7,11 +7,11 @@ const p = (s: string) => parseQuickAdd(s, now);
 
 describe('parseQuickAdd', () => {
 	it('leaves plain text alone', () => {
-		expect(p('Buy milk')).toEqual({ title: 'Buy milk', due: null, priority: null });
+		expect(p('Buy milk')).toEqual({ title: 'Buy milk', due: null, priority: null, repeat: null, tags: [] });
 	});
 
 	it('understands relative days', () => {
-		expect(p('Pay rent tomorrow')).toEqual({ title: 'Pay rent', due: '2026-12-02', priority: null });
+		expect(p('Pay rent tomorrow')).toMatchObject({ title: 'Pay rent', due: '2026-12-02', priority: null });
 		expect(p('today: call bank').due).toBe(null); // "today:" isn't a whole word
 		expect(p('call bank today').due).toBe('2026-12-01');
 		expect(p('Renew passport in 2 weeks').due).toBe('2026-12-15');
@@ -45,7 +45,7 @@ describe('parseQuickAdd', () => {
 	});
 
 	it('understands priorities', () => {
-		expect(p('Pay rent !high')).toEqual({ title: 'Pay rent', due: null, priority: 1 });
+		expect(p('Pay rent !high')).toMatchObject({ title: 'Pay rent', due: null, priority: 1 });
 		expect(p('x !!!').priority).toBe(1);
 		expect(p('x !med').priority).toBe(5);
 		expect(p('x !!').priority).toBe(5);
@@ -55,10 +55,38 @@ describe('parseQuickAdd', () => {
 	});
 
 	it('combines everything in any order', () => {
-		expect(p('!h tomorrow 3pm Pay the plumber')).toEqual({
+		expect(p('!h tomorrow 3pm Pay the plumber')).toMatchObject({
 			title: 'Pay the plumber',
 			due: '2026-12-02T15:00',
 			priority: 1
 		});
+	});
+
+	it('reads tags', () => {
+		expect(p('Pay rent #bills #Home #bills')).toMatchObject({ title: 'Pay rent', tags: ['bills', 'Home'] });
+		expect(p('Issue #12 on github').tags).toEqual(['12']);
+		expect(p('C# homework').tags).toEqual([]); // not a whole word
+	});
+
+	it('reads repeats and gives them a first date', () => {
+		expect(p('Pay rent monthly')).toMatchObject({ title: 'Pay rent', repeat: 'FREQ=MONTHLY', due: '2026-12-01' });
+		expect(p('Pay rent monthly on 5 dec')).toMatchObject({ repeat: 'FREQ=MONTHLY', due: '2026-12-05' });
+		expect(p('Bins every thu')).toMatchObject({ title: 'Bins', repeat: 'FREQ=WEEKLY;BYDAY=TH', due: '2026-12-03' });
+		expect(p('Gym every mon, wed and fri 6pm')).toMatchObject({
+			title: 'Gym',
+			repeat: 'FREQ=WEEKLY;BYDAY=MO,WE,FR',
+			due: '2026-12-07T18:00'
+		});
+		expect(p('Standup every weekday 9am').repeat).toBe('FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR');
+		expect(p('Water plants every 3 days').repeat).toBe('FREQ=DAILY;INTERVAL=3');
+		expect(p('Payslip fortnightly').repeat).toBe('FREQ=WEEKLY;INTERVAL=2');
+		expect(p('Meds daily 8pm')).toMatchObject({ repeat: 'FREQ=DAILY', due: '2026-12-01T20:00' });
+		expect(p('Pay rent monthly #bills !')).toMatchObject({ repeat: 'FREQ=MONTHLY', tags: ['bills'] });
+	});
+
+	it('leaves repeat words inside the title alone', () => {
+		expect(p('Submit monthly report')).toMatchObject({ title: 'Submit monthly report', repeat: null, due: null });
+		expect(p('Weekly review')).toMatchObject({ title: 'Weekly review', repeat: null });
+		expect(p('Daily standup notes tomorrow')).toMatchObject({ title: 'Daily standup notes', repeat: null });
 	});
 });

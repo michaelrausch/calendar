@@ -9,6 +9,8 @@ export interface Me {
 	location: { latitude: number; longitude: number } | null;
 	/** Quick links for the Today view, from the config. */
 	shortcuts?: Shortcut[];
+	/** The AI features are configured (`[ai]`). */
+	ai?: boolean;
 }
 
 export interface Shortcut {
@@ -97,6 +99,12 @@ export interface Todo {
 	completed: Local | null;
 	categories: string[];
 	recurring: boolean;
+	/** The repeat rule (RRULE value), e.g. `FREQ=WEEKLY;BYDAY=MO`. */
+	repeat?: string | null;
+	/** UID of the parent task, for a subtask. */
+	parent?: string | null;
+	/** Reminders in minutes before the due time (negative: after). */
+	reminders?: number[];
 	etag: string | null;
 }
 
@@ -120,6 +128,14 @@ export interface TodoBody {
 	due?: string;
 	/** 1 high … 9 low; 0 clears. */
 	priority?: number;
+	/** RRULE value; `""` stops it repeating. */
+	repeat?: string;
+	/** Replaces the tags; `[]` removes them. */
+	categories?: string[];
+	/** Parent task's UID; `""` makes it top-level. */
+	parent?: string;
+	/** Minutes before the due time; `[]` removes them. */
+	reminders?: number[];
 }
 
 /** Where an item lives after a write. */
@@ -133,4 +149,85 @@ export interface Saved {
 export interface Completed extends Saved {
 	result: 'completed' | 'reopened' | 'advanced';
 	next_due: string | null;
+}
+
+// ---- the AI features (`/api/ai`) ----
+
+/** An event read from typed or pasted text. Empty strings mean "not given". */
+export interface ParsedEvent {
+	title: string;
+	location: string;
+	description: string;
+	/** A calendar id, or `""` for the default. */
+	calendar: string;
+	all_day: boolean;
+	/** `YYYY-MM-DDTHH:MM`, or `YYYY-MM-DD` (end exclusive) when all-day. */
+	start: string;
+	end: string;
+}
+
+export interface ParsedTodo {
+	title: string;
+	description: string;
+	calendar: string;
+	/** `""` for none. */
+	due: string;
+	/** 0 for none. */
+	priority: number;
+}
+
+export interface Parsed {
+	events: ParsedEvent[];
+	todos: ParsedTodo[];
+}
+
+/** What every proposal carries, whatever it does. */
+interface AiActionBase {
+	id: string;
+	/** For the card: the item's title, its time now (or the new one), what changes, and its calendar's name. */
+	title: string;
+	when: string | null;
+	changes: string[];
+	calendar_name: string;
+	calendar: string;
+	etag: string | null;
+}
+
+/** A new item: no resource yet. */
+type AiCreate<K, B> = AiActionBase & { kind: K; resource: null; body: B };
+/** A change to a listed item, with the body for the matching write API call (none for deletes). */
+type AiChange<K, B = never> = AiActionBase & { kind: K; resource: string } & ([B] extends [never] ? object : { body: B });
+
+/**
+ * A change the assistant proposes; nothing happens until the user applies it.
+ * Mirrors the server's `Change` enum (`src/ai/assistant/propose.rs`).
+ */
+export type AiAction =
+	| AiCreate<'create_event', EventBody & { title: string; start: string; end: string }>
+	| AiChange<'update_event', EventBody>
+	| AiChange<'delete_event'>
+	| AiCreate<'create_todo', TodoBody & { title: string }>
+	| AiChange<'update_todo', TodoBody & { calendar?: string }>
+	| AiChange<'complete_todo', { done: boolean }>
+	| AiChange<'delete_todo'>;
+
+export type AiActionKind = AiAction['kind'];
+
+export interface ChatReply {
+	conversation: string;
+	reply: string;
+	actions: AiAction[];
+}
+
+export interface TimeSuggestion {
+	start: string;
+	end: string;
+	reason: string;
+}
+
+export interface TaskStep {
+	title: string;
+	/** `YYYY-MM-DD` or `""`. */
+	due: string;
+	priority: number;
 }

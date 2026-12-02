@@ -2,9 +2,10 @@
 //!
 //! - [`read`]: who you are, calendars, events and tasks
 //! - [`write`]: creating, editing, sharing and deleting them
+//! - `/ai`: the optional AI features ([`crate::ai`])
 
-mod read;
-mod write;
+pub(crate) mod read;
+pub(crate) mod write;
 
 use axum::{Router, routing::get};
 
@@ -14,5 +15,6 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .merge(read::router())
         .route("/weather", get(crate::weather::weather))
+        .nest("/ai", crate::ai::router())
         .merge(write::router())
 }

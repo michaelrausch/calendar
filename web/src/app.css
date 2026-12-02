@@ -156,6 +156,17 @@ body {
 *::after {
 	box-sizing: border-box;
 }
+html {
+	-webkit-text-size-adjust: 100%;
+}
+/* iOS zooms the page when a focused field has text under 16px. */
+@media (pointer: coarse) {
+	input,
+	select,
+	textarea {
+		font-size: 16px;
+	}
+}
 button {
 	font: inherit;
 	color: inherit;

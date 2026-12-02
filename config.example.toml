@@ -31,6 +31,14 @@ allowed_subject = ""
 # latitude = -41.29
 # longitude = 174.78
 
+# Optional: AI features through the Claude API (quick-add from text, a daily
+# briefing on the Today view, an assistant that proposes changes, and helpers in
+# the editors). Without this section they don't appear. When used, the text you
+# type and the events/tasks each feature needs are sent to Anthropic's API.
+# [ai]
+# api_key_file = "/run/secrets/anthropic"   # or api_key = "sk-ant-..."
+# model = "claude-haiku-5-5"                # default; any Claude model ID
+
 # Optional: quick links on the Today view, in order; keys 1–9 open them there.
 # color (#rrggbb) is optional.
 # [[shortcut]]

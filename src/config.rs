@@ -21,7 +21,18 @@ pub struct Config {
     pub location: Option<Location>,
     /// Links on the Today view, in order.
     pub shortcuts: Vec<Shortcut>,
+    /// The Claude API, for the AI features; they're off without it.
+    pub ai: Option<AiConfig>,
 }
+
+/// Settings for the AI features. Not `Debug`: it holds the API key.
+pub struct AiConfig {
+    pub api_key: String,
+    /// Claude model ID, e.g. `claude-haiku-5-5`.
+    pub model: String,
+}
+
+pub const DEFAULT_AI_MODEL: &str = "claude-haiku-5-5";
 
 /// A quick link on the Today view.
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
@@ -65,6 +76,15 @@ struct RawConfig {
     location: Option<RawLocation>,
     #[serde(default)]
     shortcut: Vec<RawShortcut>,
+    ai: Option<RawAi>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawAi {
+    api_key: Option<String>,
+    api_key_file: Option<String>,
+    model: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -226,7 +246,20 @@ impl RawConfig {
             })
             .collect::<Result<Vec<_>>>()?;
 
+        let ai = match self.ai {
+            Some(a) => Some(AiConfig {
+                api_key: secret(a.api_key, a.api_key_file, "ai.api_key")?,
+                model: a
+                    .model
+                    .map(|m| m.trim().to_owned())
+                    .filter(|m| !m.is_empty())
+                    .unwrap_or_else(|| DEFAULT_AI_MODEL.to_owned()),
+            }),
+            None => None,
+        };
+
         Ok(Config {
+            ai,
             location,
             shortcuts,
             listen,
@@ -397,6 +430,19 @@ mod tests {
                 .is_err()
         );
         assert!(Config::from_parts(BASE, []).unwrap().shortcuts.is_empty());
+    }
+
+    #[test]
+    fn ai_section() {
+        assert!(Config::from_parts(BASE, []).unwrap().ai.is_none());
+        let c = Config::from_parts(&format!("{BASE}\n[ai]\napi_key = \"k\"\n"), []).unwrap();
+        let ai = c.ai.unwrap();
+        assert_eq!(ai.api_key, "k");
+        assert_eq!(ai.model, DEFAULT_AI_MODEL);
+        let env = [("CALENDAR__AI__MODEL".to_string(), "claude-haiku-5-5".to_string())];
+        let c = Config::from_parts(&format!("{BASE}\n[ai]\napi_key = \"k\"\n"), env).unwrap();
+        assert_eq!(c.ai.unwrap().model, "claude-haiku-5-5");
+        assert!(Config::from_parts(&format!("{BASE}\n[ai]\nmodel = \"x\"\n"), []).is_err());
     }
 
     #[test]

@@ -2,7 +2,7 @@
 
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{
     edit::{
@@ -10,29 +10,57 @@ use crate::{
         parse_local, touch,
     },
     ical::{
-        Component, Property, new_calendar,
+        Component, Property, escape_text, new_calendar,
         time::{TzResolver, When, date_of, format_utc, localize, parse_when},
     },
     model::Local,
     recurrence,
+    todos::read::{is_parent_link, relative_trigger},
 };
 
 /// Task fields. `None` leaves a field alone; for `due` and `description` an
 /// empty string clears it, and `priority: 0` clears the priority.
-#[derive(Debug, Default, Clone, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Deserialize, Serialize)]
 pub struct TodoFields {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     /// `YYYY-MM-DD` or `YYYY-MM-DDTHH:MM` in the configured zone.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub due: Option<String>,
     /// 1 (highest) … 9 (lowest).
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub priority: Option<u8>,
+    /// How the task repeats, as an RRULE value (`FREQ=WEEKLY;BYDAY=MO`);
+    /// `""` stops it repeating. Needs a due date.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repeat: Option<String>,
+    /// Tags (CATEGORIES), replacing the task's; `[]` removes them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub categories: Option<Vec<String>>,
+    /// UID of the task this is a subtask of (RELATED-TO); `""` makes it top-level.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+    /// Reminders in minutes before the due time (negative: after it), replacing
+    /// the task's due-relative reminders; `[]` removes them. Needs a due date.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reminders: Option<Vec<i32>>,
 }
 
+const MAX_TAGS: usize = 20;
+const MAX_TAG_LEN: usize = 50;
+const MAX_REMINDERS: usize = 5;
+/// The longest parent UID accepted.
+const MAX_UID: usize = 255;
+/// Four weeks, in minutes.
+const MAX_REMINDER_OFFSET: i32 = 4 * 7 * 24 * 60;
+
 impl TodoFields {
-    fn validate(&self) -> Result<Option<Option<Local>>, EditError> {
-        check_len(self.title.as_deref(), MAX_TITLE, "title is")?;
-        check_len(self.description.as_deref(), MAX_DESCRIPTION, "notes are")?;
+    /// Check the fields; returns the due date as parsed (`Some(None)`: remove it).
+    pub(crate) fn validate(&self) -> Result<Option<Option<Local>>, EditError> {
+        check_len(self.title.as_deref(), MAX_TITLE, "the title")?;
+        check_len(self.description.as_deref(), MAX_DESCRIPTION, "the notes")?;
         if self.priority.is_some_and(|p| p > 9) {
             return invalid("priority must be between 0 (none) and 9");
         }
@@ -92,7 +120,7 @@ pub fn new_todo(
     todo.properties
         .push(Property::new("STATUS", "NEEDS-ACTION"));
     touch(&mut todo, now);
-    apply(&mut todo, fields, due, tz);
+    apply(&mut todo, fields, due, tz)?;
     let timed = todo_has_tzid(&todo, tz);
     cal.components.push(todo);
     if timed {
@@ -112,7 +140,7 @@ pub fn edit_todo(
         return invalid("a task needs a title");
     }
     let todo = master(cal)?;
-    apply(todo, fields, due, tz);
+    apply(todo, fields, due, tz)?;
     touch(todo, now);
     if todo_has_tzid(todo, tz) {
         ensure_vtimezone(cal, tz);
@@ -159,7 +187,145 @@ fn master(cal: &mut Component) -> Result<&mut Component, EditError> {
     }
 }
 
-fn apply(todo: &mut Component, fields: &TodoFields, due: Option<Option<Local>>, tz: Tz) {
+fn apply(
+    todo: &mut Component,
+    fields: &TodoFields,
+    due: Option<Option<Local>>,
+    tz: Tz,
+) -> Result<(), EditError> {
+    apply_basics(todo, fields, due, tz);
+
+    if let Some(rule) = &fields.repeat {
+        let rule = rule.trim();
+        let rule = rule
+            .strip_prefix("RRULE:")
+            .unwrap_or(rule)
+            .to_ascii_uppercase();
+        if rule.is_empty() {
+            todo.remove("RRULE");
+        } else {
+            check_rule(&rule)?;
+            todo.set(Property::new("RRULE", rule));
+        }
+    }
+
+    if let Some(tags) = &fields.categories {
+        let tags = clean_tags(tags)?;
+        todo.remove("CATEGORIES");
+        if !tags.is_empty() {
+            let value = tags.iter().map(|t| escape_text(t)).collect::<Vec<_>>().join(",");
+            todo.properties.push(Property::new("CATEGORIES", value));
+        }
+    }
+
+    if let Some(parent) = &fields.parent {
+        let parent = parent.trim();
+        // Written as is into RELATED-TO, so it must stay on one line.
+        if parent.len() > MAX_UID || parent.chars().any(char::is_control) {
+            return invalid("that isn't a valid parent task");
+        }
+        if todo.text("UID").as_deref() == Some(parent) {
+            return invalid("a task can't be its own subtask");
+        }
+        todo.properties
+            .retain(|p| !(p.name.eq_ignore_ascii_case("RELATED-TO") && is_parent_link(p)));
+        if !parent.is_empty() {
+            todo.properties
+                .push(Property::new("RELATED-TO", parent).with_param("RELTYPE", "PARENT"));
+        }
+    }
+
+    if let Some(minutes) = &fields.reminders {
+        if minutes.len() > MAX_REMINDERS {
+            return invalid(format!("a task can have at most {MAX_REMINDERS} reminders"));
+        }
+        if minutes.iter().any(|m| m.abs() > MAX_REMINDER_OFFSET) {
+            return invalid("a reminder can be at most four weeks from the due date");
+        }
+        let mut minutes = minutes.clone();
+        minutes.sort_unstable_by(|a, b| b.cmp(a));
+        minutes.dedup();
+        // Replace only the alarms read back as reminders (see `reminders` in read.rs): alarms
+        // at a fixed time, and alarms relative to a start the task has, are another client's.
+        let has_start = todo.prop("DTSTART").is_some();
+        todo.components.retain(|c| {
+            !(c.name.eq_ignore_ascii_case("VALARM")
+                && relative_trigger(c).is_some_and(|(_, end)| end || !has_start))
+        });
+        let title = todo.text("SUMMARY").unwrap_or_default();
+        for m in minutes {
+            todo.components.push(alarm(m, &title));
+        }
+    }
+
+    // Setting a repeat needs dates to repeat, and setting reminders a due time to
+    // count back from. (Other clients' existing rules and alarms are left alone.)
+    let dated = todo.prop("DUE").is_some() || todo.prop("DTSTART").is_some();
+    if fields.repeat.as_deref().is_some_and(|r| !r.trim().is_empty()) && !dated {
+        return invalid("a repeating task needs a due date");
+    }
+    if fields.reminders.as_ref().is_some_and(|r| !r.is_empty()) && todo.prop("DUE").is_none() {
+        return invalid("reminders need a due date");
+    }
+    Ok(())
+}
+
+fn check_rule(rule: &str) -> Result<(), EditError> {
+    if rule.len() > 300 {
+        return invalid("the repeat rule is too long");
+    }
+    rule.parse::<rrule::RRule<rrule::Unvalidated>>()
+        .map(|_| ())
+        .map_err(|e| EditError(format!("the repeat rule {rule:?} isn't valid: {e}")))
+}
+
+/// Trimmed, de-duplicated (ignoring case) and checked tags.
+fn clean_tags(tags: &[String]) -> Result<Vec<String>, EditError> {
+    let mut out: Vec<String> = Vec::new();
+    for t in tags {
+        let t = t.trim().trim_start_matches('#').trim();
+        if t.is_empty() || out.iter().any(|o| o.eq_ignore_ascii_case(t)) {
+            continue;
+        }
+        if t.chars().count() > MAX_TAG_LEN {
+            return invalid(format!("a tag can be at most {MAX_TAG_LEN} characters"));
+        }
+        out.push(t.to_owned());
+    }
+    if out.len() > MAX_TAGS {
+        return invalid(format!("a task can have at most {MAX_TAGS} tags"));
+    }
+    Ok(out)
+}
+
+/// A display alarm `minutes` before the task's due time.
+fn alarm(minutes: i32, title: &str) -> Component {
+    let mut a = Component::new("VALARM");
+    a.properties.push(Property::new("ACTION", "DISPLAY"));
+    a.properties.push(Property::new(
+        "DESCRIPTION",
+        escape_text(if title.is_empty() { "Task due" } else { title }),
+    ));
+    a.properties
+        .push(Property::new("TRIGGER", format_offset(minutes)).with_param("RELATED", "END"));
+    a
+}
+
+/// `-PT15M` for 15 minutes before, `PT9H`-style values for after, `-P1D` for whole days.
+fn format_offset(minutes_before: i32) -> String {
+    if minutes_before == 0 {
+        return "PT0S".into();
+    }
+    let sign = if minutes_before > 0 { "-" } else { "" };
+    let m = minutes_before.unsigned_abs();
+    if m % (24 * 60) == 0 {
+        format!("{sign}P{}D", m / (24 * 60))
+    } else {
+        format!("{sign}PT{m}M")
+    }
+}
+
+fn apply_basics(todo: &mut Component, fields: &TodoFields, due: Option<Option<Local>>, tz: Tz) {
     if let Some(t) = &fields.title {
         todo.set_text("SUMMARY", t.trim());
     }
@@ -309,7 +475,7 @@ mod tests {
             title: Some(title.into()),
             due: due.map(Into::into),
             priority,
-            description: None,
+            ..Default::default()
         }
     }
 
@@ -325,6 +491,90 @@ mod tests {
             Auckland,
         );
         serde_json::to_value(&list[0]).unwrap()
+    }
+
+    #[test]
+    fn repeat_tags_parent_and_reminders_round_trip() {
+        let f = TodoFields {
+            repeat: Some("freq=weekly;byday=mo,th".into()),
+            categories: Some(vec!["Bills".into(), " #home ".into(), "bills".into(), "".into()]),
+            parent: Some("parent-uid".into()),
+            reminders: Some(vec![15, 1440, 15, -540]),
+            ..fields("Pay rent", Some("2026-12-07T17:00"), None)
+        };
+        let cal = new_todo("u1", &f, Auckland, now()).unwrap();
+        let ics = cal.to_ics();
+        assert!(ics.contains("RRULE:FREQ=WEEKLY;BYDAY=MO,TH"), "{ics}");
+        assert!(ics.contains("CATEGORIES:Bills,home"), "{ics}");
+        assert!(ics.contains("RELATED-TO;RELTYPE=PARENT:parent-uid"), "{ics}");
+        assert!(ics.contains("TRIGGER;RELATED=END:-P1D"), "{ics}");
+        assert!(ics.contains("TRIGGER;RELATED=END:-PT15M"), "{ics}");
+        assert!(ics.contains("TRIGGER;RELATED=END:PT540M"), "{ics}");
+
+        let v = read(&cal);
+        assert_eq!(v["repeat"], "FREQ=WEEKLY;BYDAY=MO,TH");
+        assert_eq!(v["categories"], serde_json::json!(["Bills", "home"]));
+        assert_eq!(v["parent"], "parent-uid");
+        assert_eq!(v["reminders"], serde_json::json!([1440, 15, -540]));
+        assert_eq!(v["recurring"], true);
+    }
+
+    #[test]
+    fn editing_reminders_keeps_fixed_time_alarms_and_clearing_works() {
+        let mut c = parse_calendar(
+            "BEGIN:VCALENDAR\nBEGIN:VTODO\nUID:t\nSUMMARY:x\nDUE;VALUE=DATE:20261203\nRRULE:FREQ=MONTHLY\nRELATED-TO;RELTYPE=SIBLING:s\nRELATED-TO:p\nCATEGORIES:a\nBEGIN:VALARM\nTRIGGER:-PT1H\nACTION:DISPLAY\nEND:VALARM\nBEGIN:VALARM\nTRIGGER;VALUE=DATE-TIME:20261202T200000Z\nACTION:DISPLAY\nEND:VALARM\nEND:VTODO\nEND:VCALENDAR\n",
+        )
+        .unwrap();
+        assert_eq!(read(&c)["reminders"], serde_json::json!([60]));
+        assert_eq!(read(&c)["parent"], "p");
+        let f = TodoFields {
+            repeat: Some(String::new()),
+            categories: Some(vec![]),
+            parent: Some(String::new()),
+            reminders: Some(vec![0]),
+            ..Default::default()
+        };
+        edit_todo(&mut c, &f, Auckland, now()).unwrap();
+        let ics = c.to_ics();
+        assert!(!ics.contains("RRULE") && !ics.contains("CATEGORIES"), "{ics}");
+        assert!(ics.contains("RELTYPE=SIBLING:s") && !ics.contains("RELATED-TO:p"), "{ics}");
+        assert!(ics.contains("VALUE=DATE-TIME:20261202T200000Z"), "{ics}");
+        assert!(!ics.contains("-PT1H") && ics.contains("TRIGGER;RELATED=END:PT0S"), "{ics}");
+    }
+
+    #[test]
+    fn repeat_and_reminders_need_a_due_date() {
+        let rep = TodoFields {
+            repeat: Some("FREQ=DAILY".into()),
+            ..fields("x", None, None)
+        };
+        assert!(new_todo("u", &rep, Auckland, now()).is_err());
+        let rem = TodoFields {
+            reminders: Some(vec![10]),
+            ..fields("x", None, None)
+        };
+        assert!(new_todo("u", &rem, Auckland, now()).is_err());
+        let bad = TodoFields {
+            repeat: Some("FREQ=SOMETIMES".into()),
+            ..fields("x", Some("2026-12-03"), None)
+        };
+        assert!(new_todo("u", &bad, Auckland, now()).is_err());
+
+        let mut c = new_todo("u", &fields("x", None, None), Auckland, now()).unwrap();
+        let own = TodoFields { parent: Some("u".into()), ..Default::default() };
+        assert!(edit_todo(&mut c, &own, Auckland, now()).is_err());
+    }
+
+    #[test]
+    fn durations() {
+        use crate::todos::read::parse_duration;
+        assert_eq!(parse_duration("-PT15M"), Some(-900));
+        assert_eq!(parse_duration("P1DT2H"), Some(93_600));
+        assert_eq!(parse_duration("-P1W"), Some(-604_800));
+        assert_eq!(parse_duration("PT0S"), Some(0));
+        assert_eq!(parse_duration("P"), None);
+        assert_eq!(parse_duration("PT5"), None);
+        assert_eq!(parse_duration("1H"), None);
     }
 
     #[test]
@@ -378,6 +628,7 @@ mod tests {
             due: Some(String::new()),
             priority: Some(0),
             description: Some("notes".into()),
+            ..Default::default()
         };
         edit_todo(&mut c, &f, Auckland, now()).unwrap();
         let ics = c.to_ics();

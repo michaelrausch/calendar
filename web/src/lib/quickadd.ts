@@ -1,5 +1,6 @@
 // Natural-language quick-add for tasks: "Pay rent tomorrow !high",
-// "Call mum fri 5pm", "Book flights 25 dec", "Renew passport in 2 weeks".
+// "Call mum fri 5pm", "Book flights 25 dec", "Renew passport in 2 weeks",
+// "Pay rent monthly #bills", "Bins every thu".
 
 import { addDays, parseLocal } from './dates.ts';
 
@@ -9,7 +10,15 @@ export interface QuickAdd {
 	due: string | null;
 	/** 1 (high), 5 (medium) or 9 (low), or an explicit `!1`…`!9`. */
 	priority: number | null;
+	/** An RRULE value ("FREQ=WEEKLY;BYDAY=TH"), or `null`. */
+	repeat: string | null;
+	/** From `#tag` words. */
+	tags: string[];
 }
+
+/** RRULE day codes by JavaScript weekday number (Sunday = 0). */
+const DAY_CODES = ['SU', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA'];
+const WEEK_ORDER = ['MO', 'TU', 'WE', 'TH', 'FR', 'SA', 'SU'];
 
 export interface Now {
 	/** Today, `YYYY-MM-DD`. */
@@ -51,9 +60,55 @@ export function parseQuickAdd(input: string, now: Now): QuickAdd {
 	let priority: number | null = null;
 	let date: string | null = null;
 	let time: string | null = null;
+	let repeat: string | null = null;
+	/** For "every mon": the first such day is the due date if none is given. */
+	let firstDay: number | null = null;
+	const tags: string[] = [];
+	let m: RegExpExecArray | null;
+
+	// Tags: #bills, #home-reno
+	for (;;) {
+		[m, text] = take(text, new RegExp(`${B}#([\\p{L}\\p{N}_-]+)${E}`, 'iu'));
+		if (!m) break;
+		if (!tags.some((t) => t.toLowerCase() === m![1].toLowerCase())) tags.push(m[1]);
+	}
+
+	// Repeats, before dates, so "every monday" isn't read as "monday".
+	const day = Object.keys(WEEKDAYS).join('|');
+	const repeats: [RegExp, (m: RegExpExecArray) => string][] = [
+		[new RegExp(`${B}(?:every\\s+weekday|on\\s+weekdays)${E}`, 'i'), () => 'FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR'],
+		[
+			new RegExp(`${B}every\\s+((?:${day})(?:\\s*(?:,|and|&)\\s*(?:${day}))*)${E}`, 'i'),
+			(m) => {
+				const days = m[1].split(/\s*(?:,|and|&)\s*/i).map((d) => DAY_CODES[WEEKDAYS[d.toLowerCase()]]);
+				firstDay = WEEKDAYS[m[1].split(/\s*(?:,|and|&)\s*/i)[0].toLowerCase()];
+				return `FREQ=WEEKLY;BYDAY=${WEEK_ORDER.filter((c) => days.includes(c)).join(',')}`;
+			}
+		],
+		[new RegExp(`${B}every\\s+day${E}`, 'i'), () => 'FREQ=DAILY'],
+		[new RegExp(`${B}every\\s+week${E}`, 'i'), () => 'FREQ=WEEKLY'],
+		[new RegExp(`${B}every\\s+fortnight${E}`, 'i'), () => 'FREQ=WEEKLY;INTERVAL=2'],
+		[new RegExp(`${B}every\\s+month${E}`, 'i'), () => 'FREQ=MONTHLY'],
+		[new RegExp(`${B}every\\s+year${E}`, 'i'), () => 'FREQ=YEARLY'],
+		[
+			new RegExp(`${B}every\\s+(\\d{1,3})\\s+(days?|weeks?|months?|years?)${E}`, 'i'),
+			(m) => {
+				const unit = m[2].toLowerCase().replace(/s$/, '');
+				const freq = { day: 'DAILY', week: 'WEEKLY', month: 'MONTHLY', year: 'YEARLY' }[unit]!;
+				const n = Math.max(1, Number(m[1]));
+				return n === 1 ? `FREQ=${freq}` : `FREQ=${freq};INTERVAL=${n}`;
+			}
+		]
+	];
+	for (const [re, build] of repeats) {
+		const [found, rest] = take(text, re);
+		if (!found) continue;
+		repeat = build(found);
+		text = rest;
+		break;
+	}
 
 	// Priority: !!!, !!, !, !high, !med, !low, !h, !m, !l, !1 … !9
-	let m: RegExpExecArray | null;
 	[m, text] = take(text, new RegExp(`${B}!(!{0,2}|high|hi|h|medium|med|m|low|lo|l|[1-9])${E}`, 'i'));
 	if (m) {
 		const p = m[1].toLowerCase();
@@ -125,6 +180,24 @@ export function parseQuickAdd(input: string, now: Now): QuickAdd {
 		}
 	}
 
+	// A bare "daily", "monthly" … repeats only as the last word once everything else is
+	// taken out ("Pay rent monthly on 5 dec"), so "Submit monthly report" keeps its title.
+	if (!repeat) {
+		[m, text] = take(text, new RegExp(`${B}(daily|weekly|fortnightly|monthly|yearly|annually)\\s*$`, 'i'));
+		if (m)
+			repeat = {
+				daily: 'FREQ=DAILY',
+				weekly: 'FREQ=WEEKLY',
+				fortnightly: 'FREQ=WEEKLY;INTERVAL=2',
+				monthly: 'FREQ=MONTHLY',
+				yearly: 'FREQ=YEARLY',
+				annually: 'FREQ=YEARLY'
+			}[m[1].toLowerCase()]!;
+	}
+
+	// A repeating task needs a first date: the first named weekday, or today.
+	if (repeat && !date) date = firstDay !== null ? nextWeekday(now.date, firstDay, false) : now.date;
+
 	// A time with no date means the next time that clock time comes round.
 	if (time && !date) {
 		const [h, mm] = time.split(':').map(Number);
@@ -134,7 +207,9 @@ export function parseQuickAdd(input: string, now: Now): QuickAdd {
 	return {
 		title: text.replace(/\s+/g, ' ').trim(),
 		due: date ? (time ? `${date}T${time}` : date) : null,
-		priority
+		priority,
+		repeat,
+		tags
 	};
 }
 

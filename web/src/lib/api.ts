@@ -1,10 +1,15 @@
 import type {
+	AiAction,
 	CalendarInfo,
+	ChatReply,
 	Completed,
 	EventBody,
 	Me,
 	Occurrence,
+	Parsed,
 	Saved,
+	TaskStep,
+	TimeSuggestion,
 	Todo,
 	TodoBody,
 	Weather
@@ -101,5 +106,42 @@ export const api = {
 		request<Completed>(`/api/todos/${path(calendar, resource)}/complete`, json('POST', { done }, etag)),
 	deleteTodo: (calendar: string, resource: string, etag: string | null) =>
 		del(`/api/todos/${path(calendar, resource)}`, etag),
-	logout: () => request<void>('/auth/logout', { method: 'POST' })
+	logout: () => request<void>('/auth/logout', { method: 'POST' }),
+
+	/** The AI features; they fail with a 400 when `[ai]` isn't configured. */
+	ai: {
+		/** Read events and tasks from typed or pasted text (nothing is saved). */
+		parse: (text: string) => request<Parsed>('/api/ai/parse', json('POST', { text })),
+		briefing: () => request<{ text: string }>('/api/ai/briefing'),
+		chat: (body: { conversation?: string; message: string; applied?: string[]; skipped?: string[] }) =>
+			request<ChatReply>('/api/ai/chat', json('POST', body)),
+		suggestTimes: (body: { title: string; location?: string; duration_minutes: number; from?: string; days?: number }) =>
+			request<{ suggestions: TimeSuggestion[] }>('/api/ai/suggest-times', json('POST', body)),
+		breakdown: (body: { title: string; description?: string; due?: string }) =>
+			request<{ steps: TaskStep[] }>('/api/ai/breakdown', json('POST', body)),
+		describe: (body: { title: string; location?: string; start: string; end: string; description?: string }) =>
+			request<{ description: string }>('/api/ai/describe', json('POST', body))
+	}
 };
+
+/** Apply a change the assistant proposed, through the normal write API. */
+export function applyAction(a: AiAction): Promise<Saved | Completed | void> {
+	switch (a.kind) {
+		case 'create_event':
+			return api.createEvent(a.calendar, a.body);
+		case 'update_event':
+			return api.updateEvent(a.calendar, a.resource, a.etag, a.body);
+		case 'delete_event':
+			return api.deleteEvent(a.calendar, a.resource, a.etag);
+		case 'create_todo':
+			return api.createTodo(a.calendar, a.body);
+		case 'update_todo':
+			return api.updateTodo(a.calendar, a.resource, a.etag, a.body);
+		case 'complete_todo':
+			return api.completeTodo(a.calendar, a.resource, a.etag, a.body.done);
+		case 'delete_todo':
+			return api.deleteTodo(a.calendar, a.resource, a.etag);
+		default:
+			return a satisfies never;
+	}
+}

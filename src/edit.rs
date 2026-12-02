@@ -26,15 +26,23 @@ pub(crate) fn invalid<T>(msg: impl Into<String>) -> Result<T, EditError> {
     Err(EditError(msg.into()))
 }
 
-/// Refuse a text longer than `max` characters. `subject` starts the message,
-/// e.g. `"title is"` → "title is too long (max 1000 characters)".
-pub(crate) fn check_len(value: Option<&str>, max: usize, subject: &str) -> Result<(), EditError> {
+/// Refuse a text longer than `max` characters. `what` names it in the message,
+/// e.g. `"the title"` → "the title can be at most 1000 characters".
+pub(crate) fn check_len(value: Option<&str>, max: usize, what: &str) -> Result<(), EditError> {
     match value {
         Some(s) if s.chars().count() > max => {
-            invalid(format!("{subject} too long (max {max} characters)"))
+            invalid(format!("{what} can be at most {max} characters"))
         }
         _ => Ok(()),
     }
+}
+
+/// [`check_len`] for text that must be given: blank is refused too.
+pub(crate) fn check_required(value: &str, max: usize, what: &str) -> Result<(), EditError> {
+    if value.trim().is_empty() {
+        return invalid(format!("{what} can't be empty"));
+    }
+    check_len(Some(value), max, what)
 }
 
 /// An API time value (`YYYY-MM-DD` or `YYYY-MM-DDTHH:MM[:SS]`).

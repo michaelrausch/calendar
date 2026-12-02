@@ -15,6 +15,8 @@ export interface KeyTargets {
 	setView(v: View): void;
 	refresh(): void;
 	create(): void;
+	/** Open or close the assistant (`/`), when the AI features are configured. */
+	assistant?: () => void;
 }
 
 export function handleKey(e: KeyboardEvent, t: KeyTargets): void {
@@ -34,6 +36,7 @@ export function handleKey(e: KeyboardEvent, t: KeyTargets): void {
 		n: () => t.create(),
 		c: () => t.create()
 	};
+	if (t.assistant) actions['/'] = t.assistant;
 	// 1–9 open the Today view's shortcuts.
 	const link = t.showToday && /^[1-9]$/.test(e.key) ? t.shortcuts?.[Number(e.key) - 1] : undefined;
 	if (link) {

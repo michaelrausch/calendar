@@ -364,11 +364,13 @@
 		border: 1px solid var(--border);
 		border-radius: 20px;
 		padding: 0;
-		width: min(30rem, calc(100vw - 2rem));
+		width: min(30rem, calc(100vw - 1rem));
+		max-height: calc(100dvh - 1rem);
 		background: var(--surface);
 		color: var(--text);
 		box-shadow: 0 30px 80px -20px rgb(0 0 0 / 0.45);
-		overflow: hidden;
+		overflow-x: hidden;
+		overflow-y: auto;
 	}
 	dialog[open] {
 		animation: pop 0.22s cubic-bezier(0.2, 0.9, 0.3, 1.2);

@@ -2,7 +2,7 @@
 
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{
     edit::{
@@ -14,18 +14,21 @@ use crate::{
 };
 
 /// Text fields of an event. `None` leaves a field alone; an empty string clears it.
-#[derive(Debug, Default, Clone, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Deserialize, Serialize)]
 pub struct EventFields {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub location: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
 }
 
 impl EventFields {
-    fn validate(&self) -> Result<(), EditError> {
-        check_len(self.title.as_deref(), MAX_TITLE, "title is")?;
-        check_len(self.location.as_deref(), MAX_LOCATION, "location is")?;
-        check_len(self.description.as_deref(), MAX_DESCRIPTION, "description is")
+    pub(crate) fn validate(&self) -> Result<(), EditError> {
+        check_len(self.title.as_deref(), MAX_TITLE, "the title")?;
+        check_len(self.location.as_deref(), MAX_LOCATION, "the location")?;
+        check_len(self.description.as_deref(), MAX_DESCRIPTION, "the description")
     }
 }
 

@@ -25,6 +25,9 @@
 	/** The weather column shows the reading, or a placeholder while it loads. */
 	const wxColumn = $derived(!!cur || (hasLocation && !weatherFailed));
 
+	/** The hour-by-hour row is tucked away until asked for. */
+	let showHours = $state(false);
+
 	const hours = $derived.by(() => {
 		if (!weather) return [];
 		const h = weather.hourly;
@@ -53,10 +56,15 @@
 		const x = (1 - k) ** 2 * 12 + 2 * (1 - k) * k * 110 + k ** 2 * 208;
 		const y = (1 - k) ** 2 * 62 + 2 * (1 - k) * k * -22 + k ** 2 * 62;
 		const until = (ms: number) => span(Math.max(1, Math.round(ms / 60_000)));
+		// The travelled part as its own curve (the first `k` of the arc, by de Casteljau):
+		// dash tricks with pathLength aren't reliable in every browser.
+		const cx = 12 + k * (110 - 12);
+		const cy = 62 + k * (-22 - 62);
 		return {
 			k,
 			x,
 			y,
+			lit: k > 0 ? `M12 62Q${cx} ${cy} ${x} ${y}` : '',
 			up: t >= 0 && t <= 1,
 			sunrise: formatTime(todayWx.sunrise),
 			sunset: formatTime(todayWx.sunset),
@@ -99,17 +107,24 @@
 				{#if cur}<li><span class="k">Wind</span>{Math.round(cur.wind_speed_10m)} km/h</li>{/if}
 				{#if cur}<li><span class="k">Humidity</span>{cur.relative_humidity_2m}%</li>{/if}
 				{#if todayWx?.uv != null}<li><span class="k">UV</span>{Math.round(todayWx.uv)}</li>{/if}
+				{#if hours.length}
+					<li class="toggle">
+						<button type="button" aria-expanded={showHours} onclick={() => (showHours = !showHours)}>
+							Hourly <span class="chev" class:open={showHours} aria-hidden="true">▾</span>
+						</button>
+					</li>
+				{/if}
 			</ul>
 		{/if}
 	</div>
 
 	{#if daylight}
 		<figure class="daylight" aria-label="Sunrise {daylight.sunrise}, sunset {daylight.sunset}. {daylight.note}">
-			<svg viewBox="0 0 220 74" aria-hidden="true">
-				<line x1="0" y1="62" x2="220" y2="62" class="horizon" />
+			<svg viewBox="0 0 220 70" aria-hidden="true">
+				<line x1="4" y1="62" x2="216" y2="62" class="horizon" />
 				<path d="M12 62Q110 -22 208 62" class="path" />
-				<path d="M12 62Q110 -22 208 62" class="path lit" pathLength="1" stroke-dasharray="{daylight.k} 1" />
-				<circle cx={daylight.x} cy={daylight.y} r="6.5" class="sunpos" class:down={!daylight.up} />
+				{#if daylight.lit}<path d={daylight.lit} class="path lit" />{/if}
+				<circle cx={daylight.x} cy={daylight.y} r="5.5" class="sunpos" class:down={!daylight.up} />
 			</svg>
 			<figcaption>
 				<span>↑ {daylight.sunrise}</span>
@@ -119,14 +134,13 @@
 		</figure>
 	{/if}
 
-	{#if hours.length}
+	{#if hours.length && showHours}
 		<ol class="hours" aria-label="Next 12 hours">
 			{#each hours as h, n (h.time)}
 				<li class:first={h.label === 'Now'} style:--n={n}>
 					<span class="h">{h.label}</span>
-					<WeatherIcon code={h.code} day={h.day} size="1.9rem" animate={false} />
-					<span class="t">{degrees(h.temp)}</span>
-					<span class="p" class:wet={(h.rain ?? 0) >= 30}>{(h.rain ?? 0) >= 10 ? `${h.rain}%` : ' '}</span>
+					<WeatherIcon code={h.code} day={h.day} size="1.1rem" animate={false} />
+					<span class="t" class:wet={(h.rain ?? 0) >= 30} title={(h.rain ?? 0) >= 10 ? `${h.rain}% chance of rain` : undefined}>{degrees(h.temp)}</span>
 				</li>
 			{/each}
 		</ol>
@@ -152,9 +166,7 @@
 			radial-gradient(28rem 16rem at 0% 0%, color-mix(in oklab, var(--sky-mid) 70%, transparent), transparent 70%),
 			linear-gradient(160deg, var(--sky-top), color-mix(in oklab, var(--sky-mid) 80%, var(--sky-top)) 65%, var(--sky-low));
 		border: 1px solid color-mix(in oklab, var(--text) 8%, transparent);
-		box-shadow:
-			inset 0 1px 0 rgb(255 255 255 / 0.25),
-			0 8px 22px -16px color-mix(in oklab, var(--sky-top) 45%, rgb(0 0 0 / 0.45));
+		box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.25);
 		animation: rise 0.6s cubic-bezier(0.2, 0.8, 0.2, 1) both;
 	}
 	.weather {
@@ -259,6 +271,28 @@
 		border: 1px solid color-mix(in oklab, var(--text) 8%, transparent);
 		backdrop-filter: blur(6px);
 	}
+	.stats .toggle {
+		padding: 0;
+	}
+	.stats .toggle button {
+		font: inherit;
+		color: inherit;
+		background: none;
+		border: 0;
+		padding: 0.22rem 0.65rem;
+		border-radius: 999px;
+		cursor: pointer;
+	}
+	.stats .toggle button:hover {
+		background: color-mix(in oklab, var(--text) 8%, transparent);
+	}
+	.chev {
+		display: inline-block;
+		transition: transform 0.2s;
+	}
+	.chev.open {
+		transform: rotate(180deg);
+	}
 	.stats .k {
 		font-weight: 500;
 		color: color-mix(in oklab, var(--text) 60%, transparent);
@@ -275,42 +309,58 @@
 		overflow: visible;
 	}
 	.horizon {
-		stroke: color-mix(in oklab, var(--text) 18%, transparent);
+		stroke: color-mix(in oklab, var(--text) 14%, transparent);
 		stroke-width: 1;
-	}
-	.path {
-		fill: none;
-		stroke: color-mix(in oklab, var(--text) 22%, transparent);
-		stroke-width: 1.5;
-		stroke-dasharray: 3 4;
-	}
-	.path.lit {
-		stroke: #ffb72b;
-		stroke-width: 2.5;
 		stroke-linecap: round;
 	}
+	/* Still to come: a faint dotted line. */
+	.path {
+		fill: none;
+		stroke: color-mix(in oklab, var(--text) 25%, transparent);
+		stroke-width: 1.5;
+		stroke-linecap: round;
+		stroke-dasharray: 0.1 5;
+	}
+	/* Already travelled: solid gold. */
+	.path.lit {
+		stroke: #f5a524;
+		stroke-width: 2.5;
+		stroke-dasharray: none;
+	}
 	.sunpos {
-		fill: #ffb72b;
-		stroke: color-mix(in oklab, var(--surface) 80%, transparent);
-		stroke-width: 2;
-		filter: drop-shadow(0 0 6px rgb(255 183 43 / 0.7));
+		fill: #f5a524;
+		stroke: color-mix(in oklab, var(--surface) 90%, transparent);
+		stroke-width: 2.5;
 	}
 	.sunpos.down {
 		fill: #f4e4a8;
 		filter: none;
 		opacity: 0.8;
 	}
+	/* Sunrise and sunset under the ends of the arc, the note centred below them. */
 	figcaption {
-		display: flex;
-		justify-content: space-between;
-		align-items: baseline;
-		gap: 0.5rem;
+		display: grid;
+		grid-template-columns: auto 1fr auto;
+		grid-template-areas: 'rise . set' 'note note note';
+		row-gap: 0.35rem;
 		font-size: 0.7rem;
-		color: color-mix(in oklab, var(--text) 65%, transparent);
+		color: color-mix(in oklab, var(--text) 60%, transparent);
 		margin-top: 0.15rem;
+		/* Line the times up under the ends of the arc (12 and 208 of 220). */
+		padding-inline: 1%;
+		white-space: nowrap;
+		font-variant-numeric: tabular-nums;
+	}
+	figcaption span:first-child {
+		grid-area: rise;
+	}
+	figcaption span:last-child {
+		grid-area: set;
 	}
 	figcaption strong {
+		grid-area: note;
 		font-weight: 600;
+		font-size: 0.75rem;
 		color: var(--text);
 		text-align: center;
 	}
@@ -318,49 +368,36 @@
 	.hours {
 		grid-area: hours;
 		display: flex;
-		gap: 0.35rem;
 		list-style: none;
 		margin: 0;
-		padding: 0.15rem 0 0.1rem;
+		padding: 0;
 		overflow-x: auto;
 		scrollbar-width: none;
 	}
 	.hours li {
-		flex: 1 0 3.6rem;
+		flex: 1 0 auto;
 		display: flex;
-		flex-direction: column;
 		align-items: center;
-		gap: 0.15rem;
-		padding: 0.55rem 0.3rem 0.45rem;
-		border-radius: 16px;
-		background: color-mix(in oklab, var(--surface) 35%, transparent);
-		border: 1px solid color-mix(in oklab, var(--text) 6%, transparent);
+		justify-content: center;
+		gap: 0.3rem;
+		white-space: nowrap;
 		animation: rise 0.6s cubic-bezier(0.2, 0.8, 0.2, 1) both;
-	}
-	.hours li {
 		animation-delay: calc(0.04s * var(--n, 0));
-	}
-	.hours li.first {
-		background: color-mix(in oklab, var(--surface) 70%, transparent);
-		border-color: color-mix(in oklab, var(--accent) 35%, transparent);
 	}
 	.hours .h {
 		font-size: 0.7rem;
 		font-weight: 600;
-		color: color-mix(in oklab, var(--text) 70%, transparent);
+		color: color-mix(in oklab, var(--text) 60%, transparent);
+	}
+	.hours li.first .h {
+		color: var(--accent);
 	}
 	.hours .t {
 		font-weight: 650;
-		font-size: 0.92rem;
+		font-size: 0.85rem;
 	}
-	.hours .p {
-		font-size: 0.66rem;
-		min-height: 0.9rem;
-		color: color-mix(in oklab, var(--text) 50%, transparent);
-	}
-	.hours .p.wet {
+	.hours .t.wet {
 		color: #3d8bfd;
-		font-weight: 600;
 	}
 
 	@keyframes rise {

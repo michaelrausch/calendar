@@ -7,7 +7,7 @@ use serde::Serialize;
 
 use crate::{
     ical::{
-        Component,
+        Component, Property,
         time::{TzResolver, parse_when},
         unescape_text,
     },
@@ -35,6 +35,12 @@ pub struct Todo {
     pub completed: Option<Local>,
     pub categories: Vec<String>,
     pub recurring: bool,
+    /// The RRULE value, e.g. `FREQ=WEEKLY;BYDAY=MO` (the first, if several).
+    pub repeat: Option<String>,
+    /// UID of the parent task, for a subtask.
+    pub parent: Option<String>,
+    /// Reminders in minutes before the due time (negative: after it).
+    pub reminders: Vec<i32>,
     pub etag: Option<String>,
 }
 
@@ -94,10 +100,87 @@ pub fn todos(cal: &Component, obj: ObjectRef, display: Tz) -> Vec<Todo> {
                     .flat_map(|p| split_list(&p.value))
                     .collect(),
                 recurring: recurrence::is_recurring(t),
+                repeat: t.prop("RRULE").map(|p| p.value.trim().to_owned()),
+                parent: t
+                    .props("RELATED-TO")
+                    .find(|p| is_parent_link(p))
+                    .map(|p| p.value.trim().to_owned())
+                    .filter(|v| !v.is_empty()),
+                reminders: reminders(t),
                 etag: obj.etag.map(str::to_owned),
             }
         })
         .collect()
+}
+
+/// A RELATED-TO that names the parent (RELTYPE=PARENT is the default).
+pub(crate) fn is_parent_link(p: &Property) -> bool {
+    p.param("RELTYPE")
+        .is_none_or(|r| r.eq_ignore_ascii_case("PARENT"))
+}
+
+/// An alarm's trigger when it's relative: `(seconds after the anchor, relative to the end)`.
+/// `None` for alarms at a fixed date-time.
+pub(crate) fn relative_trigger(alarm: &Component) -> Option<(i64, bool)> {
+    let trigger = alarm.prop("TRIGGER")?;
+    if trigger
+        .param("VALUE")
+        .is_some_and(|v| v.eq_ignore_ascii_case("DATE-TIME"))
+    {
+        return None;
+    }
+    let related_end = trigger
+        .param("RELATED")
+        .is_some_and(|r| r.eq_ignore_ascii_case("END"));
+    Some((parse_duration(&trigger.value)?, related_end))
+}
+
+/// The task's reminders in minutes before its due time, soonest-before first.
+/// Alarms relative to the start count only when the task has no start (then
+/// clients mean the due date).
+fn reminders(t: &Component) -> Vec<i32> {
+    let has_start = t.prop("DTSTART").is_some();
+    let mut out: Vec<i32> = t
+        .children("VALARM")
+        .filter_map(relative_trigger)
+        .filter(|(_, end)| *end || !has_start)
+        .filter_map(|(secs, _)| i32::try_from(-secs / 60).ok())
+        .collect();
+    out.sort_unstable_by(|a, b| b.cmp(a));
+    out.dedup();
+    out
+}
+
+/// An iCalendar DURATION (`-PT15M`, `P1DT2H`, `-P1W`) in seconds.
+pub(crate) fn parse_duration(s: &str) -> Option<i64> {
+    let s = s.trim();
+    let (sign, rest) = match s.as_bytes().first()? {
+        b'-' => (-1, &s[1..]),
+        b'+' => (1, &s[1..]),
+        _ => (1, s),
+    };
+    let rest = rest.strip_prefix(['P', 'p'])?;
+    let (mut total, mut num, mut in_time, mut any) = (0i64, String::new(), false, false);
+    for c in rest.chars() {
+        match c.to_ascii_uppercase() {
+            'T' if num.is_empty() => in_time = true,
+            d if d.is_ascii_digit() => num.push(d),
+            unit => {
+                let n: i64 = num.parse().ok()?;
+                num.clear();
+                any = true;
+                total += n * match (unit, in_time) {
+                    ('W', false) => 604_800,
+                    ('D', false) => 86_400,
+                    ('H', true) => 3_600,
+                    ('M', true) => 60,
+                    ('S', true) => 1,
+                    _ => return None,
+                };
+            }
+        }
+    }
+    (any && num.is_empty()).then_some(sign * total)
 }
 
 /// Order for the task list: by due date (undated last), then priority, then title.

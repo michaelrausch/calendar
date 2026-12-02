@@ -163,6 +163,8 @@ export function taskActions(ctx: TaskContext) {
 			const body: TodoBody = { title: q.title };
 			if (q.due) body.due = q.due;
 			if (q.priority) body.priority = q.priority;
+			if (q.repeat) body.repeat = q.repeat;
+			if (q.tags.length) body.categories = q.tags;
 			try {
 				await api.createTodo(list, body);
 			} catch (e) {

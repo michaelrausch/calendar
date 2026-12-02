@@ -38,6 +38,8 @@ struct Me {
     location: Option<crate::config::Location>,
     /// Quick links for the Today view.
     shortcuts: Vec<crate::config::Shortcut>,
+    /// Whether the AI features are configured.
+    ai: bool,
 }
 
 async fn me(State(state): State<AppState>, Extension(user): Extension<User>) -> Json<Me> {
@@ -47,6 +49,7 @@ async fn me(State(state): State<AppState>, Extension(user): Extension<User>) -> 
         timezone: state.timezone.name().to_owned(),
         location: state.location,
         shortcuts: state.shortcuts.clone(),
+        ai: state.ai.is_some(),
     })
 }
 
@@ -67,6 +70,18 @@ async fn list_events(
     State(state): State<AppState>,
     Query(q): Query<EventsQuery>,
 ) -> Result<Json<Vec<Occurrence>>, AppError> {
+    Ok(Json(load_events(&state, &q.start, &q.end, q.calendars).await?))
+}
+
+/// Occurrences between two local times (`YYYY-MM-DD` or `YYYY-MM-DDTHH:MM[:SS]`)
+/// in the given calendars (comma-separated; default: all that hold events),
+/// with repeating events expanded, sorted by start.
+pub(crate) async fn load_events(
+    state: &AppState,
+    start: &str,
+    end: &str,
+    calendars: Option<String>,
+) -> Result<Vec<Occurrence>, AppError> {
     let display = state.timezone;
     let parse = |name: &str, v: &str| {
         Local::parse(v).map(|l| l.instant(display)).ok_or_else(|| {
@@ -74,8 +89,8 @@ async fn list_events(
         })
     };
     let range = Range {
-        start: parse("start", &q.start)?,
-        end: parse("end", &q.end)?,
+        start: parse("start", start)?,
+        end: parse("end", end)?,
     };
     if range.end <= range.start {
         return Err(AppError::BadRequest("end must be after start".into()));
@@ -93,7 +108,7 @@ async fn list_events(
         padded.start.with_timezone(&Utc),
         padded.end.with_timezone(&Utc),
     );
-    let fetched = fetch(&state, q.calendars, ComponentKind::Event, Some(utc)).await?;
+    let fetched = fetch(state, calendars, ComponentKind::Event, Some(utc)).await?;
 
     let mut out: Vec<Occurrence> = Vec::new();
     for (calendar, obj, cal) in parsed(&fetched) {
@@ -105,7 +120,7 @@ async fn list_events(
         out.extend(events::occurrences(&cal, r, display, &range));
     }
     out.sort_by(|a, b| a.sort_key.cmp(&b.sort_key).then_with(|| a.id.cmp(&b.id)));
-    Ok(Json(out))
+    Ok(out)
 }
 
 #[derive(Deserialize, Default, PartialEq, Eq, Clone, Copy)]
@@ -127,8 +142,20 @@ async fn list_todos(
     State(state): State<AppState>,
     Query(q): Query<TodosQuery>,
 ) -> Result<Json<Vec<Todo>>, AppError> {
+    Ok(Json(
+        load_todos(&state, q.calendars, q.status == StatusFilter::All).await?,
+    ))
+}
+
+/// Tasks in the given lists (comma-separated; default: all that hold tasks),
+/// only open ones unless `all`, sorted by due date, priority and title.
+pub(crate) async fn load_todos(
+    state: &AppState,
+    calendars: Option<String>,
+    all: bool,
+) -> Result<Vec<Todo>, AppError> {
     let display = state.timezone;
-    let fetched = fetch(&state, q.calendars, ComponentKind::Todo, None).await?;
+    let fetched = fetch(state, calendars, ComponentKind::Todo, None).await?;
     let mut out: Vec<Todo> = Vec::new();
     for (calendar, obj, cal) in parsed(&fetched) {
         let r = ObjectRef {
@@ -139,11 +166,11 @@ async fn list_todos(
         out.extend(
             todos::todos(&cal, r, display)
                 .into_iter()
-                .filter(|t| q.status == StatusFilter::All || t.is_open()),
+                .filter(|t| all || t.is_open()),
         );
     }
     out.sort_by(|a, b| todos::compare(a, b, display));
-    Ok(Json(out))
+    Ok(out)
 }
 
 /// Query the requested calendars (or all that support `component`) concurrently.

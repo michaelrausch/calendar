@@ -13,7 +13,9 @@ export const KEYS = {
 	/** The last theme and sky colours, for theme-boot.js. */
 	sky: 'sky',
 	lastCalendar: 'lastCalendar',
-	lastTaskList: 'lastTaskList'
+	lastTaskList: 'lastTaskList',
+	/** The last AI briefing and its day, shown while a fresh one loads. */
+	briefing: 'briefing'
 } as const;
 
 export type StorageKey = (typeof KEYS)[keyof typeof KEYS];

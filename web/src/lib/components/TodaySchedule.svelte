@@ -33,6 +33,12 @@
 	{#if timed.length}
 		<ol class="timeline">
 			{#each timed as o, i (o.id)}
+				{#if i > 0}
+					{@const gap = minutesBetween(timed[i - 1].end, o.start)}
+					<li class="gap" class:tight={gap <= 0} aria-label="Time between events">
+						<span>{gap < 0 ? 'Overlaps' : gap === 0 ? 'Back to back' : `${span(gap)} free`}</span>
+					</li>
+				{/if}
 				{#if i === nowIndex}
 					<li class="nowline" aria-label="Now"><span>{formatTime(nowLocal)}</span></li>
 				{/if}
@@ -149,17 +155,12 @@
 		padding: 0.7rem 1rem 0.75rem 1.1rem;
 		text-align: left;
 		cursor: pointer;
-		border: 1px solid color-mix(in srgb, var(--cal) 22%, var(--border));
+		/* Mostly neutral: the bar on the left carries the calendar's colour. */
+		border: 1px solid var(--border);
 		border-radius: 14px;
-		background: linear-gradient(
-			100deg,
-			color-mix(in srgb, var(--cal) calc(var(--chip-fill) + 4%), var(--surface)),
-			color-mix(in srgb, var(--cal) 4%, var(--surface)) 70%
-		);
+		background: color-mix(in srgb, var(--cal) 4%, var(--surface));
 		overflow: hidden;
-		transition:
-			transform 0.15s,
-			box-shadow 0.15s;
+		transition: border-color 0.15s;
 	}
 	.ev::before {
 		content: '';
@@ -170,8 +171,7 @@
 		background: var(--cal);
 	}
 	.ev:hover {
-		transform: translateY(-1px);
-		box-shadow: 0 10px 24px -16px color-mix(in srgb, var(--cal) 80%, black);
+		border-color: color-mix(in srgb, var(--cal) 35%, var(--border));
 	}
 	.ev-title {
 		font-weight: 600;
@@ -236,6 +236,24 @@
 	}
 	.item.live .ev {
 		box-shadow: 0 0 0 2px color-mix(in srgb, var(--cal) 45%, transparent);
+	}
+	/* The time between two events, on the line that joins them. */
+	.gap {
+		display: flex;
+		align-items: center;
+		margin: -0.15rem 0 -0.15rem 5.35rem;
+		padding-left: 0.9rem;
+		min-height: 1.4rem;
+		border-left: 1.5px dashed var(--border);
+		font-size: 0.72rem;
+		color: var(--muted);
+		font-variant-numeric: tabular-nums;
+	}
+	.gap.tight {
+		border-left-style: solid;
+		border-left-color: color-mix(in srgb, #f5a524 60%, var(--border));
+		color: color-mix(in srgb, #f5a524 65%, var(--text));
+		font-weight: 600;
 	}
 	.nowline {
 		position: relative;
