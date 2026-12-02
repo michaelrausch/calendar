@@ -19,12 +19,12 @@ fn minutes<S: serde::Serializer>(t: &NaiveDateTime, s: S) -> Result<S::Ok, S::Er
     s.collect_str(&t.format("%Y-%m-%dT%H:%M"))
 }
 
-/// The times that count as busy: timed events that aren't cancelled.
-/// All-day events (birthdays, holidays, trips) don't block the clock.
+/// The times that count as busy: timed events that aren't cancelled and aren't
+/// marked free. All-day events (birthdays, holidays, trips) don't block the clock.
 pub fn busy(events: &[Occurrence]) -> Vec<(NaiveDateTime, NaiveDateTime)> {
     events
         .iter()
-        .filter(|o| !o.all_day && o.status.as_deref() != Some("CANCELLED"))
+        .filter(|o| !o.all_day && o.busy && o.status.as_deref() != Some("CANCELLED"))
         .map(|o| (naive(o.start), naive(o.end)))
         .collect()
 }

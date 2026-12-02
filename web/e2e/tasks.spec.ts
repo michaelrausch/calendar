@@ -67,11 +67,8 @@ test('deletes a task from the editor', async ({ page }) => {
 	await expect(row(page, 'Read “The Overstory”')).toHaveCount(0);
 });
 
-test('tasks can be hidden from the calendar', async ({ page }) => {
-	const chip = page.locator('.ec-event.task-chip', { hasText: 'Pay rent' });
-	await expect(chip).toBeVisible();
-	await panel(page).getByText('On calendar').click();
-	await expect(chip).toHaveCount(0);
+test('due tasks are drawn on the calendar', async ({ page }) => {
+	await expect(page.locator('.ec-event.task-chip', { hasText: 'Pay rent' })).toBeVisible();
 });
 
 test('the time-of-day slider previews the theme and greeting', async ({ page }) => {

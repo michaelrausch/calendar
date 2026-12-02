@@ -6,8 +6,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     edit::{
-        EditError, MAX_DESCRIPTION, MAX_TITLE, PRODID, check_len, ensure_vtimezone, invalid,
-        parse_local, touch,
+        EditError, MAX_DESCRIPTION, MAX_TITLE, PRODID, check_len, check_rule, clean_rule,
+        ensure_vtimezone, invalid, parse_local, touch,
     },
     ical::{
         Component, Property, escape_text, new_calendar,
@@ -196,11 +196,7 @@ fn apply(
     apply_basics(todo, fields, due, tz);
 
     if let Some(rule) = &fields.repeat {
-        let rule = rule.trim();
-        let rule = rule
-            .strip_prefix("RRULE:")
-            .unwrap_or(rule)
-            .to_ascii_uppercase();
+        let rule = clean_rule(rule);
         if rule.is_empty() {
             todo.remove("RRULE");
         } else {
@@ -268,15 +264,6 @@ fn apply(
         return invalid("reminders need a due date");
     }
     Ok(())
-}
-
-fn check_rule(rule: &str) -> Result<(), EditError> {
-    if rule.len() > 300 {
-        return invalid("the repeat rule is too long");
-    }
-    rule.parse::<rrule::RRule<rrule::Unvalidated>>()
-        .map(|_| ())
-        .map_err(|e| EditError(format!("the repeat rule {rule:?} isn't valid: {e}")))
 }
 
 /// Trimmed, de-duplicated (ignoring case) and checked tags.

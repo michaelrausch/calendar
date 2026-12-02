@@ -1,6 +1,7 @@
 <script lang="ts">
 	import type { Occurrence } from '#lib/types.ts';
 	import { formatSpan } from '#lib/dates.ts';
+	import { describeRepeat } from '#lib/repeat.ts';
 
 	interface Props {
 		event: Occurrence | null;
@@ -133,7 +134,8 @@
 				<dt>When</dt>
 				<dd>
 					{formatSpan(event.start, event.end, event.all_day)}
-					{#if event.recurring}<span class="badge" title="Part of a repeating series">↻ Repeats</span>{/if}
+					{#if event.recurring}<span class="badge" title="Part of a repeating series">↻ {event.repeat ? describeRepeat(event.repeat) : 'Repeats'}</span>{/if}
+					{#if !event.busy}<span class="badge" title="Doesn't block the time">Free</span>{/if}
 				</dd>
 				{#if event.location}
 					<dt>Where</dt>

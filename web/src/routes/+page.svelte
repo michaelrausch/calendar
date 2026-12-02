@@ -67,7 +67,7 @@
 	const ai = $derived(!!me?.ai);
 	/** Several events or tasks read from a description in the event editor, to review. */
 	let reviewing = $state<Parsed | null>(null);
-	let showAssistant = $state(false);
+	let assistant = $state<ReturnType<typeof Assistant>>();
 	/** Tasks shown as ticked while their completion is being saved. */
 	const completing = new SvelteSet<string>();
 	/** The last calendar view (day/week/month/agenda), what event-calendar shows. */
@@ -129,7 +129,7 @@
 				else selected = occOf(event) ?? null;
 			},
 			// Due tasks as all-day chips; built from the task list already loaded.
-			tasks: (start, end) => (todos.onCalendar ? taskChips(todos.items, start, end, colorOf) : []),
+			tasks: (start, end) => taskChips(todos.items, start, end, colorOf),
 			events: async (start, end) => {
 				const ids = calendars.visibleEvents();
 				const shading = offHours(start, end);
@@ -213,11 +213,6 @@
 	/** Wall-clock now in the configured zone, for quick-add's "5pm". */
 	const quickNow = $derived({ date: today, hour: clock.hour, minute: clock.minute });
 
-	function setTasksOnCalendar(show: boolean) {
-		todos.setOnCalendar(show);
-		cal()?.refetchEvents();
-	}
-
 	async function loadCalendars() {
 		try {
 			await calendars.load();
@@ -231,7 +226,7 @@
 		try {
 			await todos.load();
 			// The calendar shows due tasks as chips.
-			if (todos.onCalendar) cal()?.refetchEvents();
+			cal()?.refetchEvents();
 		} catch (e) {
 			error = describe(e, 'Could not load tasks');
 		}
@@ -255,7 +250,6 @@
 	async function refresh() {
 		lastRefresh = Date.now();
 		await loadCalendars();
-		if (!todos.onCalendar) cal()?.refetchEvents(); // otherwise loadTodos does it
 		await Promise.all([loadTodos(), loadToday(), forecast.load()]);
 	}
 
@@ -304,7 +298,7 @@
 			setView,
 			refresh,
 			create: openCreateDefault,
-			assistant: ai ? () => (showAssistant = !showAssistant) : undefined
+			assistant: ai ? () => assistant?.toggle() : undefined
 		});
 	}
 
@@ -506,9 +500,7 @@
 						defaultList={calendars.defaultTaskList}
 						{completing}
 						{colorOf}
-						tasksOnCalendar={todos.onCalendar}
 						onshowcompleted={setShowCompleted}
-						ontasksoncalendar={setTasksOnCalendar}
 						oncomplete={tasks.toggle}
 						onopen={(t) => (editingTask = t)}
 						onadd={tasks.add}
@@ -579,10 +571,8 @@
 			}}
 		/>
 		<Assistant
-			open={showAssistant}
+			bind:this={assistant}
 			{colorOf}
-			ontoggle={() => (showAssistant = true)}
-			onclose={() => (showAssistant = false)}
 			onchanged={() => {
 				reloadEvents();
 				loadTodos();

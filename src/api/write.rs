@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     caldav::Precondition,
-    edit::EditError,
+    edit::{EditError, parse_local},
     error::AppError,
     events::edit::{self as edit, EventFields, Times},
     ical::{self, Component},
@@ -84,6 +84,10 @@ pub(crate) struct EventPatch {
     pub start: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub end: Option<String>,
+    /// For a repeating event: where the occurrence being edited started before the
+    /// change, so `start` and `end` move the whole series by the same amount.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub occurrence: Option<String>,
     /// Move the event to this calendar.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub calendar: Option<String>,
@@ -96,9 +100,10 @@ async fn update_event(
     Json(body): Json<EventPatch>,
 ) -> Result<Json<Saved>, AppError> {
     let times = Times::parse_pair(body.start.as_deref(), body.end.as_deref())?;
+    let occurrence = body.occurrence.as_deref().map(parse_local).transpose()?;
     let tz = state.timezone;
     let (saved, ()) = modify(&state, calendar, resource, &headers, body.calendar, |cal| {
-        edit::edit_event(cal, &body.fields, times, tz, Utc::now())
+        edit::edit_event(cal, &body.fields, times, occurrence, tz, Utc::now())
     })
     .await?;
     Ok(Json(saved))

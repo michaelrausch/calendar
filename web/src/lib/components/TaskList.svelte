@@ -19,10 +19,7 @@
 		/** Ids of tasks being ticked off right now (shown as done while saving). */
 		completing: Set<string>;
 		colorOf: (calendarId: string) => string;
-		/** Whether due tasks are drawn on the calendar. */
-		tasksOnCalendar: boolean;
 		onshowcompleted: (show: boolean) => void;
-		ontasksoncalendar: (show: boolean) => void;
 		oncomplete: (t: Todo) => void;
 		onopen: (t: Todo) => void;
 		onadd: (q: QuickAdd, list: string) => Promise<void>;
@@ -37,9 +34,7 @@
 		defaultList,
 		completing,
 		colorOf,
-		tasksOnCalendar,
 		onshowcompleted,
-		ontasksoncalendar,
 		oncomplete,
 		onopen,
 		onadd
@@ -119,15 +114,6 @@
 			<p class="sub">{openCount ? `${openCount} open` : 'All clear'}</p>
 		</div>
 		<div class="toggles">
-		<label class="switch" title="Show due tasks on the calendar">
-			<input
-				type="checkbox"
-				checked={tasksOnCalendar}
-				onchange={(e) => ontasksoncalendar(e.currentTarget.checked)}
-			/>
-			<span class="track"><span class="thumb"></span></span>
-			On calendar
-		</label>
 		<label class="switch" title="Show completed tasks">
 			<input
 				type="checkbox"

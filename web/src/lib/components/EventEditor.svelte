@@ -4,6 +4,7 @@
 	import { formatDate, formatTime, parseLocal } from '#lib/dates.ts';
 	import type { CalendarInfo, Parsed, TimeSuggestion } from '#lib/types.ts';
 	import { draftError, draftForRange, draftTimes, shiftEnd, type Draft } from '#lib/draft.ts';
+	import { DAYS, buildRepeat, dayName, describeRepeat, parseRepeat, type Freq } from '#lib/repeat.ts';
 
 	interface Props {
 		draft: Draft | null;
@@ -167,6 +168,36 @@
 		rememberStart();
 	}
 
+	// ---- repeat ----
+
+	/** The draft's repeat rule, read for the controls. */
+	const rep = $derived(d ? parseRepeat(d.repeat) : null);
+	const units: Record<Freq, string> = { DAILY: 'day', WEEKLY: 'week', MONTHLY: 'month', YEARLY: 'year' };
+
+	function setFreq(value: string) {
+		if (!d) return;
+		if (value === 'none') d.repeat = '';
+		else if (value !== 'custom') {
+			const old = rep && rep !== 'custom' ? rep : null;
+			d.repeat = buildRepeat({
+				freq: value as Freq,
+				interval: old?.interval ?? 1,
+				days: value === 'WEEKLY' ? (old?.days ?? []) : []
+			});
+		}
+	}
+
+	function setInterval(n: number) {
+		if (!d || !rep || rep === 'custom') return;
+		d.repeat = buildRepeat({ ...rep, interval: Math.max(1, Math.min(99, Math.round(n) || 1)) });
+	}
+
+	function toggleDay(day: string) {
+		if (!d || !rep || rep === 'custom') return;
+		const days = rep.days.includes(day) ? rep.days.filter((x) => x !== day) : [...rep.days, day];
+		d.repeat = buildRepeat({ ...rep, days });
+	}
+
 	function toggleAllDay() {
 		if (!d) return;
 		d.allDay = !d.allDay;
@@ -261,7 +292,7 @@
 					<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6" /><path d="M8 4.5V8l2.5 1.5" /></svg>
 					<div class="when">
 						{#if d.recurring}
-							<p class="note">Repeats · changing the time of a series arrives in Phase 5.</p>
+							<p class="note">Repeats · changing the time moves every occurrence.</p>
 						{/if}
 						<label class="switch">
 							<input type="checkbox" checked={d.allDay} onchange={toggleAllDay} disabled={d.recurring} />
@@ -276,7 +307,6 @@
 									bind:value={d.startDate}
 									onfocus={rememberStart}
 									onchange={startChanged}
-									disabled={d.recurring}
 									aria-label="Start date"
 								/>
 								{#if !d.allDay}
@@ -286,27 +316,25 @@
 										bind:value={d.startTime}
 										onfocus={rememberStart}
 										onchange={startChanged}
-										disabled={d.recurring}
 										aria-label="Start time"
 									/>
 								{/if}
 							</div>
 							<span class="label">Ends</span>
 							<div class="point">
-								<input type="date" bind:value={d.endDate} disabled={d.recurring} aria-label="End date" />
+								<input type="date" bind:value={d.endDate} aria-label="End date" />
 								{#if !d.allDay}
 									<input
 										type="time"
 										step="300"
 										bind:value={d.endTime}
-										disabled={d.recurring}
 										aria-label="End time"
 									/>
 								{/if}
 							</div>
 						</div>
 						{#if timeError}<p class="field-error">{timeError}</p>{/if}
-						{#if ai && !d.recurring}
+						{#if ai}
 							<div class="ai-row">
 								<button type="button" class="ai-btn" onclick={suggestTimes} disabled={suggesting}>
 									{suggesting ? 'Looking…' : '✦ Suggest times'}
@@ -320,6 +348,66 @@
 							</div>
 						{/if}
 					</div>
+				</div>
+
+				<div class="row top">
+					<svg viewBox="0 0 16 16" aria-hidden="true"
+						><path d="M2.5 7.5V6a2 2 0 0 1 2-2h8.5m0 0-2-2m2 2-2 2M13.5 8.5V10a2 2 0 0 1-2 2H3m0 0 2 2m-2-2 2-2" /></svg
+					>
+					<div class="repeat">
+						<div class="inputs">
+							<select
+								value={!rep ? 'none' : rep === 'custom' ? 'custom' : rep.freq}
+								onchange={(e) => setFreq(e.currentTarget.value)}
+								aria-label="Repeat"
+							>
+								<option value="none">Does not repeat</option>
+								<option value="DAILY">Daily</option>
+								<option value="WEEKLY">Weekly</option>
+								<option value="MONTHLY">Monthly</option>
+								<option value="YEARLY">Yearly</option>
+								{#if rep === 'custom'}<option value="custom">{describeRepeat(d.repeat)}</option>{/if}
+							</select>
+							{#if rep && rep !== 'custom'}
+								<span class="muted">every</span>
+								<input
+									type="number"
+									class="num"
+									min="1"
+									max="99"
+									value={rep.interval}
+									onchange={(e) => setInterval(e.currentTarget.valueAsNumber)}
+									aria-label="Interval"
+								/>
+								<span class="muted">{units[rep.freq]}{rep.interval === 1 ? '' : 's'}</span>
+							{/if}
+						</div>
+						{#if rep && rep !== 'custom' && rep.freq === 'WEEKLY'}
+							<div class="days" role="group" aria-label="On these days">
+								{#each DAYS as day (day)}
+									<button
+										type="button"
+										class="day"
+										class:on={rep.days.includes(day)}
+										aria-pressed={rep.days.includes(day)}
+										onclick={() => toggleDay(day)}>{dayName(day).slice(0, 2)}</button
+									>
+								{/each}
+							</div>
+						{/if}
+					</div>
+				</div>
+
+				<div class="row">
+					<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="3.5" width="11" height="9.5" rx="2" /><path d="M2.5 6.5h11" /></svg>
+					<select
+						value={d.busy ? 'busy' : 'free'}
+						onchange={(e) => d && (d.busy = e.currentTarget.value === 'busy')}
+						aria-label="Show as"
+					>
+						<option value="busy">Busy</option>
+						<option value="free">Free</option>
+					</select>
 				</div>
 
 				<div class="row">
@@ -532,6 +620,54 @@
 	}
 	.plain::placeholder {
 		color: var(--faint);
+	}
+	.repeat {
+		flex: 1;
+		display: flex;
+		flex-direction: column;
+		gap: 0.45rem;
+	}
+	.inputs {
+		display: flex;
+		align-items: center;
+		gap: 0.45rem;
+		flex-wrap: wrap;
+	}
+	.repeat select {
+		flex: none;
+	}
+	.muted {
+		font-size: 0.85rem;
+		color: var(--muted);
+	}
+	.num {
+		width: 3.2rem;
+		font: inherit;
+		color: var(--text);
+		background: var(--surface-2);
+		border: 1px solid var(--border);
+		border-radius: 8px;
+		padding: 0.35rem 0.4rem;
+	}
+	.days {
+		display: flex;
+		gap: 0.25rem;
+	}
+	.day {
+		width: 2rem;
+		height: 2rem;
+		border-radius: 50%;
+		border: 1px solid var(--border);
+		background: none;
+		color: var(--muted);
+		font-size: 0.75rem;
+		font-weight: 600;
+		cursor: pointer;
+	}
+	.day.on {
+		background: var(--cal);
+		border-color: var(--cal);
+		color: white;
 	}
 	.note {
 		margin: 0;

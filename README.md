@@ -82,7 +82,7 @@ Keyboard shortcuts:
 | `R` | Refresh |
 | `N` or `C` | New event |
 | `E` | Edit the open event |
-| `/` | Open or close the assistant (AI) |
+| `⌘K` / `Ctrl+K` (or `/`) | Open or close the assistant (AI), or use the ✦ button in the bottom-right corner |
 | `1`–`9` | Open a shortcut (on the Today view) |
 | `⌘↵` / `Ctrl+↵` | Save in the editor |
 
@@ -103,7 +103,7 @@ Add an `[ai]` section to the config with a Claude API key (see `config.example.t
 
 - **New (`N`):** the new-event editor has a ✦ box at the top. Describe the event in your own words ("lunch with Sam thu 12:30 at Floriditas") or paste an email or booking confirmation, press Enter, and the form fills in for you to check. If the text holds several events or tasks, you get a list to review and add from instead.
 - **Briefing:** a few sentences on the Today view about what's left of the day: tight spots, free time, tasks due and the weather. It is cached on the server (and in the browser, so it shows at once), and only rewritten when the day's events or tasks change, the part of the day changes, or the day's weather changes in a way that matters.
-- **Assistant (`/`):** ask about your schedule, or ask for changes ("move my Friday meetings to next week"). It reads the calendar on the server, but it only *proposes* changes, as cards. A change is made only when you press Apply. Changes go through the normal API with the item's ETag, so an item that changed in the meantime gives a conflict instead of being overwritten.
+- **Assistant (`⌘K` / `Ctrl+K`, `/`, or the ✦ button in the corner):** a Spotlight-style bar over the page; the conversation grows below it, and Esc closes it (the chat is kept until you press New chat). Ask about your schedule, or ask for changes ("move my Friday meetings to next week"). It reads the calendar on the server, but it only *proposes* changes, as cards. A change is made only when you press Apply. Changes go through the normal API with the item's ETag, so an item that changed in the meantime gives a conflict instead of being overwritten.
 - **Event editor:** *Suggest times* finds free slots in the week and picks good ones, leaving room for travel. *Write* drafts the notes, for example before you share an event.
 - **Task editor:** *Break into steps* suggests subtasks with due dates, which you can add as tasks.
 

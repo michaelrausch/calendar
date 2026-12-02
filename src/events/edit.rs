@@ -6,10 +6,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     edit::{
-        EditError, MAX_DESCRIPTION, MAX_LOCATION, MAX_TITLE, PRODID, check_len, ensure_vtimezone,
-        invalid, parse_local, touch,
+        EditError, MAX_DESCRIPTION, MAX_LOCATION, MAX_TITLE, PRODID, check_len, check_rule,
+        clean_rule, ensure_vtimezone, invalid, parse_local, touch,
     },
-    ical::{Component, Property, new_calendar, time::format_utc},
+    ical::{
+        Component, Property, new_calendar,
+        time::{TzResolver, format_utc, parse_when},
+    },
     model::Local,
 };
 
@@ -22,13 +25,24 @@ pub struct EventFields {
     pub location: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// Busy (`true`, the default) or free: whether the event blocks the time (`TRANSP`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub busy: Option<bool>,
+    /// How the event repeats, as an RRULE value (`FREQ=WEEKLY;BYDAY=MO`);
+    /// `""` stops it repeating.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repeat: Option<String>,
 }
 
 impl EventFields {
     pub(crate) fn validate(&self) -> Result<(), EditError> {
         check_len(self.title.as_deref(), MAX_TITLE, "the title")?;
         check_len(self.location.as_deref(), MAX_LOCATION, "the location")?;
-        check_len(self.description.as_deref(), MAX_DESCRIPTION, "the description")
+        check_len(self.description.as_deref(), MAX_DESCRIPTION, "the description")?;
+        match self.repeat.as_deref().map(clean_rule) {
+            Some(rule) if !rule.is_empty() => check_rule(&rule),
+            _ => Ok(()),
+        }
     }
 }
 
@@ -101,16 +115,39 @@ pub fn edit_event(
     cal: &mut Component,
     fields: &EventFields,
     times: Option<Times>,
+    occurrence: Option<Local>,
     tz: Tz,
     now: DateTime<Utc>,
 ) -> Result<(), EditError> {
     fields.validate()?;
-    let Some(ev) = cal.master_mut("VEVENT") else {
+    let Some(master) = cal.master("VEVENT") else {
         return invalid("this calendar object has no editable event");
     };
-    if times.is_some() && crate::recurrence::is_recurring(ev) {
-        return invalid("changing the time of a repeating event isn't supported yet");
-    }
+    // For a series, `times` are the new times of the occurrence the user edited
+    // (which started at `occurrence`): the whole series moves by the same amount.
+    let times = match times {
+        Some(t) if crate::recurrence::is_recurring(master) => {
+            let one_off_changes = cal.children("VEVENT").any(|c| c.prop("RECURRENCE-ID").is_some())
+                || master.prop("EXDATE").is_some()
+                || master.prop("RDATE").is_some();
+            if one_off_changes {
+                return invalid(
+                    "this series has changed or skipped occurrences, so its time can't be changed here",
+                );
+            }
+            let resolver = TzResolver::new(tz, cal);
+            let start = master
+                .prop("DTSTART")
+                .and_then(|p| parse_when(p, &resolver))
+                .map(|w| Local::from_when(w, tz));
+            let Some(start) = start else {
+                return invalid("this series has no start time");
+            };
+            Some(series_times(t, start, occurrence)?)
+        }
+        other => other,
+    };
+    let ev = cal.master_mut("VEVENT").expect("master checked above");
 
     apply_fields(ev, fields);
     if let Some(times) = times {
@@ -130,6 +167,25 @@ pub fn edit_event(
     Ok(())
 }
 
+/// The master's new times when the occurrence that started at `occurrence`
+/// (the master's own start if not given) is moved to `new`: the series shifts by
+/// the same amount and keeps the new length.
+fn series_times(new: Times, master: Local, occurrence: Option<Local>) -> Result<Times, EditError> {
+    let occurrence = occurrence.unwrap_or(master);
+    let (start, end) = match (master, occurrence, new.start, new.end) {
+        (Local::Date(m), Local::Date(o), Local::Date(s), Local::Date(e)) => {
+            let start = m + (s - o);
+            (Local::Date(start), Local::Date(start + (e - s)))
+        }
+        (Local::DateTime(m), Local::DateTime(o), Local::DateTime(s), Local::DateTime(e)) => {
+            let start = m + (s - o);
+            (Local::DateTime(start), Local::DateTime(start + (e - s)))
+        }
+        _ => return invalid("a repeating event can't change between all-day and timed"),
+    };
+    Times::new(start, end)
+}
+
 fn apply_fields(ev: &mut Component, fields: &EventFields) {
     for (name, value) in [
         ("SUMMARY", &fields.title),
@@ -138,6 +194,16 @@ fn apply_fields(ev: &mut Component, fields: &EventFields) {
     ] {
         if let Some(v) = value {
             ev.set_text(name, v.trim_end());
+        }
+    }
+    if let Some(busy) = fields.busy {
+        ev.set(Property::new("TRANSP", if busy { "OPAQUE" } else { "TRANSPARENT" }));
+    }
+    if let Some(rule) = fields.repeat.as_deref().map(clean_rule) {
+        if rule.is_empty() {
+            ev.remove("RRULE");
+        } else {
+            ev.set(Property::new("RRULE", rule));
         }
     }
 }
@@ -246,6 +312,7 @@ mod tests {
             &mut cal,
             &fields("New"),
             Some(times("2026-12-02T10:00", "2026-12-02T11:30")),
+            None,
             Auckland,
             now(),
         )
@@ -283,7 +350,7 @@ mod tests {
             location: Some(String::new()),
             ..Default::default()
         };
-        edit_event(&mut cal, &fields, None, Auckland, now()).unwrap();
+        edit_event(&mut cal, &fields, None, None, Auckland, now()).unwrap();
         let ics = cal.to_ics();
         assert!(ics.contains("SEQUENCE:0\r\n"));
         assert!(ics.contains("DESCRIPTION:notes\\nline 2\r\n"));
@@ -296,19 +363,55 @@ mod tests {
     }
 
     #[test]
-    fn refuses_retiming_a_series() {
-        let mut cal = parse_calendar("BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:s\nDTSTART:20261201T200000Z\nRRULE:FREQ=DAILY\nEND:VEVENT\nEND:VCALENDAR\n").unwrap();
-        let err = edit_event(
+    fn retiming_a_series_shifts_every_occurrence() {
+        // Weekly on Tuesdays 09:00-10:00 Auckland (20:00Z the evening before).
+        let mut cal = parse_calendar("BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:s\nDTSTART;TZID=Pacific/Auckland:20261201T090000\nDTEND;TZID=Pacific/Auckland:20261201T100000\nRRULE:FREQ=WEEKLY\nEND:VEVENT\nEND:VCALENDAR\n").unwrap();
+        // The user edited the 8 Dec occurrence: 09:00 -> 10:30, now 90 minutes long.
+        edit_event(
             &mut cal,
+            &fields("Weekly"),
+            Some(times("2026-12-08T10:30", "2026-12-08T12:00")),
+            Local::parse("2026-12-08T09:00"),
+            Auckland,
+            now(),
+        )
+        .unwrap();
+        let ics = cal.to_ics();
+        assert!(ics.contains("DTSTART;TZID=Pacific/Auckland:20261201T103000\r\n"), "{ics}");
+        assert!(ics.contains("DTEND;TZID=Pacific/Auckland:20261201T120000\r\n"), "{ics}");
+        assert!(ics.contains("RRULE:FREQ=WEEKLY"));
+        // Moving the occurrence to another day moves the series' start by that many days.
+        edit_event(
+            &mut cal,
+            &fields("Weekly"),
+            Some(times("2026-12-10T10:30", "2026-12-10T12:00")),
+            Local::parse("2026-12-08T10:30"),
+            Auckland,
+            now(),
+        )
+        .unwrap();
+        assert!(cal.to_ics().contains("DTSTART;TZID=Pacific/Auckland:20261203T103000\r\n"));
+    }
+
+    #[test]
+    fn refuses_retiming_a_series_with_exceptions_or_a_kind_change() {
+        let mut skipped = parse_calendar("BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:s\nDTSTART:20261201T200000Z\nRRULE:FREQ=DAILY\nEXDATE:20261202T200000Z\nEND:VEVENT\nEND:VCALENDAR\n").unwrap();
+        let err = edit_event(
+            &mut skipped,
             &fields("x"),
             Some(times("2026-12-02T10:00", "2026-12-02T11:00")),
+            None,
             Auckland,
             now(),
         )
         .unwrap_err();
-        assert!(err.0.contains("repeating"));
+        assert!(err.0.contains("skipped"), "{}", err.0);
+
+        let mut cal = parse_calendar("BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:s\nDTSTART:20261201T200000Z\nRRULE:FREQ=DAILY\nEND:VEVENT\nEND:VCALENDAR\n").unwrap();
+        let err = edit_event(&mut cal, &fields("x"), Some(times("2026-12-02", "2026-12-03")), None, Auckland, now()).unwrap_err();
+        assert!(err.0.contains("all-day"), "{}", err.0);
         // Renaming the series is fine.
-        edit_event(&mut cal, &fields("Daily"), None, Auckland, now()).unwrap();
+        edit_event(&mut cal, &fields("Daily"), None, None, Auckland, now()).unwrap();
     }
 
     #[test]

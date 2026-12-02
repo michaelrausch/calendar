@@ -7,7 +7,6 @@ export const KEYS = {
 	hiddenCalendars: 'hiddenCalendars',
 	showTasks: 'showTasks',
 	showCompleted: 'showCompleted',
-	tasksOnCalendar: 'tasksOnCalendar',
 	view: 'view',
 	themeMode: 'themeMode',
 	/** The last theme and sky colours, for theme-boot.js. */

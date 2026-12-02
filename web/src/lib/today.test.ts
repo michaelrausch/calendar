@@ -16,6 +16,8 @@ const ev = (start: string, end: string, title = 'x', over: Partial<Occurrence> =
 	end,
 	all_day: !start.includes('T'),
 	recurring: false,
+	repeat: null,
+	busy: true,
 	status: null,
 	etag: null,
 	share_url: null,

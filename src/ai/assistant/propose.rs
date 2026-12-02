@@ -173,6 +173,35 @@ struct EventInput {
     end: String,
     location: Option<String>,
     description: Option<String>,
+    busy: Option<bool>,
+    repeat: Option<String>,
+}
+
+/// "daily", "every 2 weeks on MO, TH" … for a proposal's summary; the raw rule when it's richer.
+fn repeat_text(rule: &str) -> String {
+    let rule = crate::edit::clean_rule(rule);
+    let part = |k: &str| {
+        rule.split(';')
+            .find_map(|p| p.strip_prefix(k).and_then(|v| v.strip_prefix('=')))
+    };
+    let Some(unit) = part("FREQ").and_then(|f| match f {
+        "DAILY" => Some("day"),
+        "WEEKLY" => Some("week"),
+        "MONTHLY" => Some("month"),
+        "YEARLY" => Some("year"),
+        _ => None,
+    }) else {
+        return format!("repeats ({rule})");
+    };
+    let n: u32 = part("INTERVAL").and_then(|v| v.parse().ok()).unwrap_or(1);
+    let mut out = if n <= 1 { format!("every {unit}") } else { format!("every {n} {unit}s") };
+    if let Some(days) = part("BYDAY") {
+        out.push_str(&format!(" on {}", days.replace(',', ", ")));
+    }
+    if rule.split(';').any(|p| p.starts_with("COUNT=") || p.starts_with("UNTIL=")) {
+        out.push_str(" (ends)");
+    }
+    out
 }
 
 fn create_event(i: EventInput, calendar_name: &str) -> Result<(Change, Described), String> {
@@ -183,13 +212,19 @@ fn create_event(i: EventInput, calendar_name: &str) -> Result<(Change, Described
             title: Some(title.clone()),
             location: given(i.location),
             description: given(i.description),
+            busy: i.busy.filter(|b| !b),
+            repeat: given(i.repeat),
         },
         start: i.start.trim().to_owned(),
         end: i.end.trim().to_owned(),
     };
     body.fields.validate().map_err(text)?;
     let when = span_text(times.start, times.end);
-    let changes = body.fields.location.iter().map(|l| format!("at {l}")).collect();
+    let mut changes: Vec<String> = body.fields.location.iter().map(|l| format!("at {l}")).collect();
+    changes.extend(body.fields.repeat.iter().map(|r| repeat_text(r)));
+    if body.fields.busy == Some(false) {
+        changes.push("shown as free".into());
+    }
     let d = Described {
         summary: format!("Create {} · {when} · {calendar_name}", quoted(&title)),
         title,
@@ -206,6 +241,8 @@ struct EventChanges {
     end: Option<String>,
     location: Option<String>,
     description: Option<String>,
+    busy: Option<bool>,
+    repeat: Option<String>,
     move_to_calendar: Option<String>,
 }
 
@@ -221,11 +258,18 @@ fn update_event(
         changes.push(format!("rename to {}", quoted(t)));
     }
     let (start, end) = (given(i.start), given(i.end));
+    let mut occurrence = None;
     if let Some(t) = Times::parse_pair(start.as_deref(), end.as_deref()).map_err(text)? {
         if seen.recurring {
-            return Err("repeating events can't be retimed yet".into());
+            // The times are for the occurrence the assistant listed; the series moves with it.
+            let Some(from) = seen.start else {
+                return Err("list the event first, so I know which occurrence to move".into());
+            };
+            occurrence = serde_json::to_value(from).ok().and_then(|v| v.as_str().map(str::to_owned));
+            changes.push(format!("move every occurrence: this one to {}", span_text(t.start, t.end)));
+        } else {
+            changes.push(format!("move to {}", span_text(t.start, t.end)));
         }
-        changes.push(format!("move to {}", span_text(t.start, t.end)));
     }
     let location = trimmed(i.location);
     if let Some(l) = &location {
@@ -234,6 +278,14 @@ fn update_event(
     let description = trimmed(i.description);
     if let Some(d) = &description {
         changes.push(notes_change(d));
+    }
+    let busy = i.busy;
+    if let Some(b) = busy {
+        changes.push(if b { "show as busy".into() } else { "show as free".into() });
+    }
+    let repeat = trimmed(i.repeat);
+    if let Some(r) = &repeat {
+        changes.push(if r.is_empty() { "stop repeating".into() } else { repeat_text(r) });
     }
     let calendar = lists.move_to(from, i.move_to_calendar)?;
     if let Some((name, _)) = &calendar {
@@ -244,9 +296,10 @@ fn update_event(
     }
 
     let body = EventPatch {
-        fields: EventFields { title, location, description },
+        fields: EventFields { title, location, description, busy, repeat },
         start,
         end,
+        occurrence,
         calendar: calendar.map(|(_, id)| id),
     };
     body.fields.validate().map_err(text)?;

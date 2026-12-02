@@ -436,6 +436,8 @@ mod tests {
             end: p(end),
             all_day: false,
             recurring: false,
+            repeat: None,
+            busy: true,
             status: None,
             etag: None,
             share_url: None,

@@ -32,6 +32,10 @@ pub struct Occurrence {
     pub end: Local,
     pub all_day: bool,
     pub recurring: bool,
+    /// The series' RRULE (`FREQ=WEEKLY;BYDAY=MO`), for repeating events.
+    pub repeat: Option<String>,
+    /// Does the event block the time (`TRANSP` isn't `TRANSPARENT`)?
+    pub busy: bool,
     pub status: Option<String>,
     pub etag: Option<String>,
     /// Path of the public share page (`/e/...`) when the event has been shared.
@@ -65,6 +69,7 @@ pub fn occurrences(cal: &Component, obj: ObjectRef, display: Tz, range: &Range) 
             uid: &uid,
             display,
             share_url: &share_url,
+            repeat: master.and_then(|m| m.text("RRULE")),
         };
         let master_span = master.and_then(|m| Span::of(m, "DTEND", &tz));
         let all_day_series = master_span.is_some_and(|s| s.is_all_day());
@@ -112,6 +117,7 @@ struct Ctx<'a> {
     uid: &'a str,
     display: Tz,
     share_url: &'a Option<String>,
+    repeat: Option<String>,
 }
 
 impl Ctx<'_> {
@@ -121,6 +127,7 @@ impl Ctx<'_> {
             uid,
             display,
             share_url,
+            ref repeat,
         } = *self;
         Occurrence {
             id: format!("{}/{}/{}", obj.calendar, obj.resource, key),
@@ -135,6 +142,10 @@ impl Ctx<'_> {
             end: Local::from_when(span.end, display),
             all_day: span.is_all_day(),
             recurring,
+            repeat: repeat.clone().filter(|_| recurring),
+            busy: !ev
+                .text("TRANSP")
+                .is_some_and(|t| t.eq_ignore_ascii_case("TRANSPARENT")),
             status: ev.text("STATUS").map(|s| s.to_ascii_uppercase()),
             etag: obj.etag.map(str::to_owned),
             share_url: share_url.clone(),

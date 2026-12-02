@@ -6,15 +6,16 @@
 	import type { AiAction } from '#lib/types.ts';
 
 	interface Props {
-		open: boolean;
 		colorOf: (id: string) => string;
-		/** The corner button was pressed while the panel is closed. */
-		ontoggle: () => void;
-		onclose: () => void;
 		/** Something was applied: reload what's on screen. */
 		onchanged: () => void;
 	}
-	let { open, colorOf, ontoggle, onclose, onchanged }: Props = $props();
+	let { colorOf, onchanged }: Props = $props();
+
+	/** Open (⌘K, `/` or the header button) or close the overlay. The conversation is kept while it's closed. */
+	export function toggle() {
+		open = !open;
+	}
 
 	interface Turn {
 		role: 'user' | 'assistant';
@@ -23,6 +24,7 @@
 	}
 	type Status = { state: 'pending' | 'busy' | 'applied' | 'skipped' | 'failed'; error?: string };
 
+	let open = $state(false);
 	let dialog: HTMLDialogElement | undefined = $state();
 	let log: HTMLElement | undefined = $state();
 	let input: HTMLTextAreaElement | undefined = $state();
@@ -46,8 +48,12 @@
 	$effect(() => {
 		if (!dialog) return;
 		if (open && !dialog.open) {
-			dialog.show();
-			tick().then(() => input?.focus());
+			dialog.showModal();
+			tick().then(() => {
+				input?.focus();
+				input?.select();
+				scrollDown();
+			});
 		}
 		if (!open && dialog.open) dialog.close();
 	});
@@ -178,11 +184,9 @@
 		return out.filter((b) => b.kind === 'ul' || b.text);
 	}
 
-	function onkeydown(e: KeyboardEvent) {
-		if (e.key === 'Escape') {
-			e.preventDefault();
-			dialog?.close();
-		}
+	/** A click on the backdrop (outside the card) closes it. */
+	function onbackdrop(e: MouseEvent) {
+		if (e.target === dialog) open = false;
 	}
 </script>
 
@@ -197,7 +201,6 @@
 		{:else if name === 'list'}<path d="M5.5 4.5h8M5.5 8h8M5.5 11.5h8M2.5 4.5h.01M2.5 8h.01M2.5 11.5h.01" />
 		{:else if name === 'send'}<path d="M8 13V3M3.5 7.5 8 3l4.5 4.5" />
 		{:else if name === 'new'}<path d="M8 3.5v9M3.5 8h9" />
-		{:else if name === 'close'}<path d="m4 4 8 8M12 4l-8 8" />
 		{/if}
 	</svg>
 {/snippet}
@@ -205,54 +208,65 @@
 <button
 	type="button"
 	class="launcher"
-	class:open
-	title={open ? 'Close the assistant (/)' : 'Assistant (/)'}
-	aria-label={open ? 'Close the assistant' : 'Open the assistant'}
-	aria-expanded={open}
-	onclick={() => (open ? dialog?.close() : ontoggle())}
+	title="Ask the assistant (⌘K or /)"
+	aria-label="Open the assistant"
+	onclick={() => (open = true)}
 >
-	{#if open}{@render icon('close')}{:else}✦{/if}
+	✦
 </button>
 
-<dialog bind:this={dialog} {onclose} {onkeydown} aria-label="Assistant">
+<dialog bind:this={dialog} class="spot" onclose={() => (open = false)} onclick={onbackdrop} aria-label="Assistant">
 	{#if open}
-		<header>
-			<span class="badge" aria-hidden="true">✦</span>
-			<span class="title">Assistant</span>
-			{#if turns.length}
-				<button type="button" class="icon" title="New conversation" aria-label="New conversation" onclick={reset} disabled={busy}>
-					{@render icon('new')}
-				</button>
-			{/if}
-			<button type="button" class="icon" title="Close (Esc)" aria-label="Close" onclick={() => dialog?.close()}>
-				{@render icon('close')}
-			</button>
-		</header>
+		<form onsubmit={send}>
+			<div class="composer">
+				<span class="spark" aria-hidden="true">✦</span>
+				<textarea
+					bind:this={input}
+					bind:value={message}
+					rows="1"
+					maxlength="4000"
+					placeholder="Ask your calendar anything…"
+					aria-label="Ask the assistant"
+					oninput={fit}
+					onkeydown={(e) => {
+						if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) send(e);
+					}}
+				></textarea>
+				{#if turns.length}
+					<button type="button" class="new" title="Start a new conversation" onclick={reset} disabled={busy}>
+						New chat
+					</button>
+				{/if}
+				{#if message.trim()}
+					<button type="submit" class="send" aria-label="Send" disabled={busy}>
+						{@render icon('send')}
+					</button>
+				{:else}
+					<kbd title="Close">esc</kbd>
+				{/if}
+			</div>
+		</form>
 
+		{#if !turns.length && !busy && !error}
+			<div class="examples" aria-label="Suggestions">
+				{#each examples as ex (ex.text)}
+					<button
+						type="button"
+						class="example"
+						onclick={() => {
+							message = ex.text;
+							send();
+						}}
+					>
+						<span class="ex-icon">{@render icon(ex.icon)}</span>
+						{ex.text}
+					</button>
+				{/each}
+			</div>
+		{/if}
+
+		{#if turns.length || busy || error}
 		<div class="log" bind:this={log}>
-			{#if !turns.length}
-				<div class="empty">
-					<span class="orb" aria-hidden="true">✦</span>
-					<h2>What can I help with?</h2>
-					<p>Find free time, plan your week, or move things around.</p>
-					<div class="examples">
-						{#each examples as ex (ex.text)}
-							<button
-								type="button"
-								class="example"
-								onclick={() => {
-									message = ex.text;
-									send();
-								}}
-							>
-								<span class="ex-icon">{@render icon(ex.icon)}</span>
-								{ex.text}
-							</button>
-						{/each}
-					</div>
-				</div>
-			{/if}
-
 			{#each turns as t, k (k)}
 				{#if t.role === 'user'}
 					<div class="msg user"><p>{t.text}</p></div>
@@ -342,58 +356,39 @@
 				</div>
 			{/if}
 		</div>
-
-		<form onsubmit={send}>
-			<div class="composer">
-				<textarea
-					bind:this={input}
-					bind:value={message}
-					rows="1"
-					maxlength="4000"
-					placeholder="Ask about your calendar…"
-					aria-label="Message"
-					oninput={fit}
-					onkeydown={(e) => {
-						if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) send(e);
-					}}
-				></textarea>
-				<button type="submit" class="send" aria-label="Send" disabled={busy || !message.trim()}>
-					{@render icon('send')}
-				</button>
-			</div>
-			<span class="hint">Enter to send · Shift+Enter for a new line · / to close</span>
-		</form>
+		{/if}
 	{/if}
 </dialog>
 
 <style>
-	/* A chat widget in the bottom-right corner, above its launcher button. */
-	dialog {
-		position: fixed;
-		inset: auto 1rem 5.25rem auto;
-		margin: 0;
-		width: min(25rem, calc(100vw - 2rem));
-		height: min(40rem, calc(100dvh - 7rem));
-		max-height: none;
-		z-index: 40;
-		border: 1px solid var(--border);
-		border-radius: 20px;
+	/* Spotlight: a bar near the top centre of a dimmed page; the conversation grows downward from it. */
+	dialog.spot {
+		inset: 0;
+		margin: 14vh auto 0;
 		padding: 0;
+		width: min(40rem, calc(100vw - 2rem));
+		height: fit-content;
+		max-height: calc(100dvh - 14vh - 1.5rem);
+		border: 1px solid var(--border);
+		border-radius: 22px;
 		background: var(--surface);
 		color: var(--text);
-		box-shadow: 0 30px 80px -20px rgb(0 0 0 / 0.45);
-		flex-direction: column;
+		box-shadow: 0 40px 100px -24px rgb(0 0 0 / 0.55);
 		overflow: hidden;
-		transform-origin: bottom right;
 	}
-	dialog[open] {
+	dialog.spot[open] {
 		display: flex;
-		animation: pop 0.22s cubic-bezier(0.2, 0.9, 0.3, 1.1);
+		flex-direction: column;
+		animation: drop 0.18s cubic-bezier(0.2, 0.9, 0.3, 1.1);
 	}
-	@keyframes pop {
+	dialog.spot::backdrop {
+		background: rgb(20 18 14 / 0.3);
+		backdrop-filter: blur(6px);
+	}
+	@keyframes drop {
 		from {
 			opacity: 0;
-			transform: translateY(10px) scale(0.96);
+			transform: translateY(-8px) scale(0.98);
 		}
 	}
 	svg {
@@ -406,101 +401,50 @@
 		stroke-linejoin: round;
 	}
 
-	/* ---- header ---- */
-	header {
-		display: flex;
-		align-items: center;
-		gap: 0.65rem;
-		padding: 0.85rem 0.75rem 0.85rem 1rem;
-		border-bottom: 1px solid var(--border);
-		background: linear-gradient(160deg, color-mix(in srgb, var(--accent) 10%, var(--surface)), var(--surface));
-	}
-	.badge {
-		width: 2rem;
-		height: 2rem;
-		flex: none;
-		border-radius: 10px;
+	/* The round button in the bottom-right corner. */
+	.launcher {
+		position: fixed;
+		right: 1rem;
+		bottom: 1rem;
+		z-index: 30;
+		width: 3.25rem;
+		height: 3.25rem;
+		border-radius: 50%;
+		border: none;
+		cursor: pointer;
 		display: grid;
 		place-items: center;
 		color: white;
-		font-size: 0.95rem;
+		font-size: 1.3rem;
 		background:
 			radial-gradient(circle at 30% 30%, rgb(255 255 255 / 0.45), transparent 50%),
 			conic-gradient(from 200deg, var(--accent), #e5484d, #f5a524, var(--accent));
-		box-shadow: 0 6px 14px -6px color-mix(in srgb, var(--accent) 80%, transparent);
+		box-shadow: 0 10px 24px -8px color-mix(in srgb, var(--accent) 80%, transparent);
+		transition: transform 0.18s cubic-bezier(0.2, 0.9, 0.3, 1.3);
 	}
-	.title {
-		flex: 1;
-		min-width: 0;
-		font-family: var(--display);
-		font-size: 1.25rem;
-		line-height: 1.1;
-	}
-	.icon {
-		border: none;
-		background: none;
-		color: var(--muted);
-		width: 2rem;
-		height: 2rem;
-		padding: 0;
-		border-radius: 999px;
-		display: grid;
-		place-items: center;
-		cursor: pointer;
-	}
-	.icon:hover:not(:disabled) {
-		background: var(--hover);
-		color: var(--text);
+	.launcher:hover {
+		transform: scale(1.06);
 	}
 
 	/* ---- conversation ---- */
+	/* Grows with the chat, up to what fits below the bar. */
 	.log {
 		flex: 1;
+		min-height: 0;
 		overflow-y: auto;
-		padding: 1.1rem 1rem 1.25rem;
+		padding: 1.1rem 1.25rem 1.25rem;
+		border-top: 1px solid var(--border);
 		display: flex;
 		flex-direction: column;
 		gap: 1rem;
 		scrollbar-width: thin;
 	}
-	.empty {
-		margin: auto 0;
-		display: flex;
-		flex-direction: column;
-		align-items: center;
-		text-align: center;
-		gap: 0.5rem;
-		padding: 0 0.5rem;
-	}
-	.orb {
-		width: 3rem;
-		height: 3rem;
-		border-radius: 50%;
-		display: grid;
-		place-items: center;
-		font-size: 1.3rem;
-		color: var(--accent);
-		background: color-mix(in srgb, var(--accent) 12%, var(--surface));
-		box-shadow: 0 0 0 8px color-mix(in srgb, var(--accent) 5%, transparent);
-		margin-bottom: 0.35rem;
-	}
-	.empty h2 {
-		margin: 0;
-		font-family: var(--display);
-		font-weight: normal;
-		font-size: 1.5rem;
-	}
-	.empty p {
-		margin: 0 0 0.6rem;
-		color: var(--muted);
-		font-size: 0.88rem;
-		line-height: 1.5;
-	}
 	.examples {
 		display: grid;
 		grid-template-columns: 1fr 1fr;
 		gap: 0.5rem;
-		width: 100%;
+		padding: 0.85rem 1rem 1rem;
+		border-top: 1px solid var(--border);
 	}
 	.example {
 		display: flex;
@@ -755,40 +699,59 @@
 
 	/* ---- composer ---- */
 	form {
-		padding: 0.6rem 0.85rem 0.75rem;
-		border-top: 1px solid var(--border);
-		display: flex;
-		flex-direction: column;
-		gap: 0.35rem;
+		flex: none;
 	}
 	.composer {
 		display: flex;
-		align-items: flex-end;
-		gap: 0.4rem;
-		padding: 0.35rem 0.35rem 0.35rem 0.85rem;
-		border-radius: 18px;
-		border: 1px solid var(--border);
-		background: var(--surface-2);
-		transition:
-			border-color 0.15s,
-			box-shadow 0.15s;
+		align-items: center;
+		gap: 0.75rem;
+		padding: 0.85rem 1rem 0.85rem 1.25rem;
 	}
-	.composer:focus-within {
-		border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
-		box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 15%, transparent);
+	.spark {
+		flex: none;
+		font-size: 1.35rem;
+		color: var(--accent);
 	}
 	textarea {
 		flex: 1;
 		font: inherit;
-		font-size: 0.93rem;
+		font-size: 1.2rem;
 		line-height: 1.4;
 		color: var(--text);
 		background: none;
 		border: none;
 		outline: none;
-		padding: 0.4rem 0;
+		padding: 0.2rem 0;
 		resize: none;
 		max-height: 160px;
+	}
+	kbd {
+		flex: none;
+		font: inherit;
+		font-size: 0.7rem;
+		color: var(--muted);
+		border: 1px solid var(--border);
+		border-radius: 6px;
+		padding: 0.1rem 0.4rem;
+	}
+	.new {
+		flex: none;
+		border: 1px solid var(--border);
+		background: none;
+		color: var(--muted);
+		font: inherit;
+		font-size: 0.78rem;
+		border-radius: 999px;
+		padding: 0.2rem 0.65rem;
+		cursor: pointer;
+	}
+	.new:hover:not(:disabled) {
+		background: var(--hover);
+		color: var(--text);
+	}
+	.new:disabled {
+		opacity: 0.5;
+		cursor: default;
 	}
 	textarea::placeholder {
 		color: var(--faint);
@@ -811,12 +774,6 @@
 		opacity: 0.35;
 		cursor: default;
 	}
-	.hint {
-		font-size: 0.68rem;
-		color: var(--faint);
-		text-align: center;
-	}
-
 	/* ---- buttons ---- */
 	button.small {
 		border-radius: 999px;
@@ -847,44 +804,14 @@
 		background: var(--hover);
 	}
 
-	/* Launcher */
-	.launcher {
-		position: fixed;
-		right: 1rem;
-		bottom: 1rem;
-		z-index: 41;
-		width: 3.25rem;
-		height: 3.25rem;
-		border-radius: 50%;
-		border: none;
-		cursor: pointer;
-		display: grid;
-		place-items: center;
-		color: white;
-		font-size: 1.3rem;
-		background:
-			radial-gradient(circle at 30% 30%, rgb(255 255 255 / 0.45), transparent 50%),
-			conic-gradient(from 200deg, var(--accent), #e5484d, #f5a524, var(--accent));
-		box-shadow: 0 10px 24px -8px color-mix(in srgb, var(--accent) 80%, transparent);
-		transition: transform 0.18s cubic-bezier(0.2, 0.9, 0.3, 1.3);
-	}
-	.launcher:hover {
-		transform: scale(1.06);
-	}
-	.launcher.open {
-		transform: rotate(90deg);
-	}
-	.launcher svg {
-		width: 1.2rem;
-		height: 1.2rem;
-		stroke-width: 2;
-	}
 	@media (max-width: 520px) {
-		dialog {
-			inset: 0 0 4.75rem 0;
-			width: 100vw;
-			height: auto;
-			border-radius: 0 0 20px 20px;
+		dialog.spot {
+			margin-top: 4vh;
+			width: calc(100vw - 1rem);
+			max-height: calc(100dvh - 4vh - 1rem);
+		}
+		textarea {
+			font-size: 1.05rem;
 		}
 		.examples {
 			grid-template-columns: 1fr;

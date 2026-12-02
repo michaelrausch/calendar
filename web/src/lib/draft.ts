@@ -13,8 +13,13 @@ export interface Draft {
 		start: string;
 		end: string;
 		allDay: boolean;
+		repeat: string;
+		busy: boolean;
 	};
 	recurring: boolean;
+	/** The repeat rule (an RRULE); empty for none. */
+	repeat: string;
+	busy: boolean;
 	title: string;
 	location: string;
 	description: string;
@@ -38,9 +43,13 @@ export function draftFromOccurrence(o: Occurrence): Draft {
 			etag: o.etag,
 			start: o.start,
 			end: o.end,
-			allDay: o.all_day
+			allDay: o.all_day,
+			repeat: o.repeat ?? '',
+			busy: o.busy
 		},
 		recurring: o.recurring,
+		repeat: o.repeat ?? '',
+		busy: o.busy,
 		title: o.title,
 		location: o.location ?? '',
 		description: o.description ?? '',
@@ -54,6 +63,8 @@ export function draftForRange(calendar: string, start: string, end: string, allD
 		mode: 'create',
 		calendar,
 		recurring: false,
+		repeat: '',
+		busy: true,
 		title: '',
 		location: '',
 		description: '',
@@ -89,15 +100,26 @@ export function draftError(d: Draft): string | null {
 export function draftBody(d: Draft): EventBody {
 	const times = draftTimes(d);
 	const body: EventBody = { title: d.title.trim(), location: d.location.trim(), description: d.description };
-	if (d.mode === 'create') return { ...body, ...times };
+	if (d.mode === 'create') {
+		const created: EventBody = { ...body, ...times };
+		if (!d.busy) created.busy = false;
+		if (d.repeat) created.repeat = d.repeat;
+		return created;
+	}
 	const o = d.original!;
 	// The API sends seconds (`…T09:00:00`); the editor works in minutes.
 	const sameTimes =
 		d.allDay === o.allDay &&
 		times.start === o.start.slice(0, times.start.length) &&
 		times.end === o.end.slice(0, times.end.length);
-	if (!sameTimes && !d.recurring) Object.assign(body, times);
+	if (!sameTimes) {
+		Object.assign(body, times);
+		// A series moves with the occurrence being edited: say where that one started.
+		if (d.recurring) body.occurrence = o.start;
+	}
 	if (d.calendar !== o.calendar) body.calendar = d.calendar;
+	if (d.busy !== o.busy) body.busy = d.busy;
+	if (d.repeat !== o.repeat) body.repeat = d.repeat;
 	return body;
 }
 

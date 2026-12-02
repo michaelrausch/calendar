@@ -51,6 +51,24 @@ pub(crate) fn parse_local(v: &str) -> Result<Local, EditError> {
         .ok_or_else(|| EditError(format!("{v:?} is not YYYY-MM-DD or YYYY-MM-DDTHH:MM")))
 }
 
+/// A repeat rule as stored: no `RRULE:` prefix, upper case, trimmed (`""` for none).
+pub(crate) fn clean_rule(rule: &str) -> String {
+    let rule = rule.trim();
+    rule.strip_prefix("RRULE:")
+        .unwrap_or(rule)
+        .to_ascii_uppercase()
+}
+
+/// Refuse a repeat rule that is too long or that doesn't parse.
+pub(crate) fn check_rule(rule: &str) -> Result<(), EditError> {
+    if rule.len() > 300 {
+        return invalid("the repeat rule is too long");
+    }
+    rule.parse::<rrule::RRule<rrule::Unvalidated>>()
+        .map(|_| ())
+        .map_err(|e| EditError(format!("the repeat rule {rule:?} isn't valid: {e}")))
+}
+
 /// Stamp a component as changed now.
 pub(crate) fn touch(c: &mut Component, now: DateTime<Utc>) {
     c.set(Property::new("DTSTAMP", format_utc(now)));

@@ -10,8 +10,6 @@ export class TodoList {
 	loading = $state(false);
 	/** Also list completed tasks. */
 	showCompleted = $state(load(KEYS.showCompleted, false));
-	/** Show due tasks as chips on the calendar. */
-	onCalendar = $state(load(KEYS.tasksOnCalendar, true));
 
 	readonly openCount = $derived(this.items.filter(isOpen).length);
 
@@ -42,10 +40,5 @@ export class TodoList {
 	setShowCompleted(show: boolean) {
 		this.showCompleted = show;
 		save(KEYS.showCompleted, show);
-	}
-
-	setOnCalendar(show: boolean) {
-		this.onCalendar = show;
-		save(KEYS.tasksOnCalendar, show);
 	}
 }

@@ -43,6 +43,10 @@ export interface Occurrence {
 	end: Local;
 	all_day: boolean;
 	recurring: boolean;
+	/** The series' RRULE, for repeating events. */
+	repeat: string | null;
+	/** `false` when the event is marked free (it doesn't block the time). */
+	busy: boolean;
 	status: string | null;
 	etag: string | null;
 	/** Path of the public share page when the event is shared. */
@@ -114,9 +118,15 @@ export interface EventBody {
 	title?: string;
 	location?: string;
 	description?: string;
+	/** Busy (the default) or free. */
+	busy?: boolean;
+	/** An RRULE (`FREQ=WEEKLY;BYDAY=MO`); `""` stops it repeating. */
+	repeat?: string;
 	/** `YYYY-MM-DD` (all-day, end exclusive) or `YYYY-MM-DDTHH:MM`. */
 	start?: string;
 	end?: string;
+	/** Repeating events: where the edited occurrence started, so `start`/`end` move the whole series. */
+	occurrence?: string;
 	/** Move to this calendar. */
 	calendar?: string;
 }

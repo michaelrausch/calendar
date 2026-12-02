@@ -15,6 +15,8 @@ const occ = (over: Partial<Occurrence> = {}): Occurrence => ({
 	end: '2026-12-01T09:30:00',
 	all_day: false,
 	recurring: false,
+	repeat: null,
+	busy: true,
 	status: null,
 	etag: '"e"',
 	share_url: null,
@@ -82,7 +84,14 @@ describe('drafts', () => {
 		});
 		const series = draftFromOccurrence(occ({ recurring: true }));
 		series.endTime = '10:00';
-		expect(draftBody(series)).not.toHaveProperty('start');
+		// A series is retimed through the occurrence that was edited.
+		expect(draftBody(series)).toMatchObject({
+			start: '2026-12-01T09:00',
+			end: '2026-12-01T10:00',
+			occurrence: '2026-12-01T09:00:00'
+		});
+		const untouched = draftFromOccurrence(occ({ recurring: true }));
+		expect(draftBody(untouched)).not.toHaveProperty('occurrence');
 	});
 
 	it('reports bad times', () => {

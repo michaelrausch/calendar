@@ -13,7 +13,7 @@ let n = 0;
 const ev = (calendar, title, start, end, extra = {}) => ({
 	id: `${calendar}/${++n}.ics/x`, calendar, resource: `${n}.ics`, uid: `u${n}`, recurrence_id: null,
 	title, location: null, description: null, start, end, all_day: !start.includes('T'), recurring: false,
-	status: null, etag: '"e"', ...extra
+	repeat: null, busy: true, status: null, etag: '"e"', ...extra
 });
 
 const events = [];

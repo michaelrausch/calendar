@@ -188,10 +188,32 @@ async fn moves_an_event_to_another_calendar() {
 }
 
 #[tokio::test]
-async fn refuses_to_retime_a_series() {
+async fn retimes_a_series_by_moving_one_occurrence() {
     let (app, radicale, cookie) = signed_in().await;
     serve(&radicale, "/me/work/s.ics", SERIES).await;
-    let body = json!({ "start": "2026-12-10T10:00", "end": "2026-12-10T11:00" });
+    accept_put(&radicale, "/me/work/s.ics").await;
+    // The series starts 2 Dec 09:00 Auckland (20:00Z). Editing the 10 Dec occurrence
+    // to 10:00-11:00 moves every occurrence an hour later.
+    let body = json!({
+        "start": "2026-12-10T10:00", "end": "2026-12-10T11:00", "occurrence": "2026-12-10T09:00:00"
+    });
+    let (status, saved) = send(
+        &app,
+        write("PATCH", "/api/events/work/s.ics", &cookie, Some("\"client\""), body),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    let ics = puts(&radicale).await[0].replace("\r\n ", "");
+    assert!(ics.contains("DTSTART;TZID=Pacific/Auckland:20261202T100000"), "{ics}");
+    assert!(ics.contains("DTEND;TZID=Pacific/Auckland:20261202T110000"), "{ics}");
+    assert!(ics.contains("RRULE:FREQ=DAILY"), "{ics}");
+}
+
+#[tokio::test]
+async fn refuses_to_retime_a_series_between_all_day_and_timed() {
+    let (app, radicale, cookie) = signed_in().await;
+    serve(&radicale, "/me/work/s.ics", SERIES).await;
+    let body = json!({ "start": "2026-12-10", "end": "2026-12-11" });
     let (status, err) = send(
         &app,
         write("PATCH", "/api/events/work/s.ics", &cookie, Some("\"client\""), body),
@@ -200,7 +222,7 @@ async fn refuses_to_retime_a_series() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(
         err,
-        json!({ "error": "changing the time of a repeating event isn't supported yet" })
+        json!({ "error": "a repeating event can't change between all-day and timed" })
     );
     assert!(puts(&radicale).await.is_empty());
 }

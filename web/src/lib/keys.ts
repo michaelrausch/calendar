@@ -15,11 +15,17 @@ export interface KeyTargets {
 	setView(v: View): void;
 	refresh(): void;
 	create(): void;
-	/** Open or close the assistant (`/`), when the AI features are configured. */
+	/** Open or close the assistant (⌘K / Ctrl+K, or `/`), when the AI features are configured. */
 	assistant?: () => void;
 }
 
 export function handleKey(e: KeyboardEvent, t: KeyTargets): void {
+	// ⌘K / Ctrl+K works everywhere, even while typing, like Spotlight.
+	if (t.assistant && (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'k') {
+		e.preventDefault();
+		t.assistant();
+		return;
+	}
 	const target = e.target as HTMLElement;
 	if (e.metaKey || e.ctrlKey || e.altKey || t.busy) return;
 	if (target.closest('input, textarea, select, [contenteditable]')) return;

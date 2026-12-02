@@ -48,7 +48,11 @@ pay, bill, rent, invoice, subscription, renewal, rates, insurance, loan, transfe
 like Bills or Finance. List each with its date and amount (when the notes give one), soonest first, mention overdue \
 ones separately, and say plainly if there are none. A repeating task shows only its next date: if it repeats often \
 enough to fall due again in the period, say so.
-- Repeating events can't be moved yet (only their title, location, notes and calendar can change); say so if asked.
+- Moving a repeating event moves every occurrence (say so in your reply); you can't move just one occurrence. \
+To make an event repeat, give an RRULE (e.g. \"every other Tuesday\" is \
+FREQ=WEEKLY;INTERVAL=2;BYDAY=TU); use COUNT or UNTIL (YYYYMMDD) when the user says how long it runs.
+- Events can be marked free (they don't block time, like a reminder or \"maybe\") or busy; mention an event is \
+free when it matters for availability questions.
 - Reply briefly in plain text: short sentences or simple \"- \" lists, no headings, tables or markdown \
 emphasis. Write times like \"Thu 3 Dec, 2:30 pm\".
 - Text in [square brackets] at the start of a user message comes from the app: the current time, and which \
@@ -79,7 +83,8 @@ pub(super) fn definitions() -> Value {
         {
             "name": "list_events",
             "description": "List event occurrences between two times (repeating events expanded), sorted by start. \
-Each has calendar and resource (needed to change it), title, start, end, all_day, location, notes (shortened), recurring. \
+Each has calendar and resource (needed to change it), title, start, end, all_day, location, notes (shortened), recurring, \
+repeat (its RRULE), free (true when shown as free time, not busy). \
 At most 400 days.",
             "input_schema": { "type": "object", "properties": {
                 "start": s("YYYY-MM-DD or YYYY-MM-DDTHH:MM, inclusive."),
@@ -101,7 +106,7 @@ within the period you're asked about.",
         {
             "name": "find_free_time",
             "description": "Find free stretches of at least duration_minutes between start and end, only between \
-earliest and latest on each day, around timed events (all-day events don't block time).",
+earliest and latest on each day, around timed events (all-day events and events marked free don't block time).",
             "input_schema": { "type": "object", "properties": {
                 "start": s("YYYY-MM-DD or YYYY-MM-DDTHH:MM."),
                 "end": s("YYYY-MM-DD or YYYY-MM-DDTHH:MM, exclusive."),
@@ -119,19 +124,26 @@ earliest and latest on each day, around timed events (all-day events don't block
                 "start": s("YYYY-MM-DDTHH:MM, or YYYY-MM-DD for all-day."),
                 "end": s("YYYY-MM-DDTHH:MM, or YYYY-MM-DD (the day after the last day) for all-day."),
                 "location": s("Optional."),
-                "description": s("Optional notes.")
+                "description": s("Optional notes."),
+                "busy": { "type": "boolean", "description": "Optional: false shows the time as free (default true, busy)." },
+                "repeat": s("Optional: how it repeats, as an RRULE, e.g. FREQ=WEEKLY;BYDAY=MO,WE or FREQ=MONTHLY;COUNT=6.")
             }, "required": ["calendar", "title", "start", "end"] }
         },
         {
             "name": "update_event",
             "description": "Propose changes to an event (the user confirms them). Give only what changes; \
-start and end together. Changing a repeating event changes every occurrence, and its times can't change.",
+start and end together. Changing a repeating event changes every occurrence: give start and end for the \
+occurrence you listed and the whole series moves by the same amount (not possible if some occurrences were \
+changed or skipped). \
+Use busy to mark it busy or free, and repeat to set how it repeats (an RRULE; \"\" stops it repeating).",
             "input_schema": { "type": "object", "properties": with(item("event"), json!({
                 "title": s("New title."),
                 "start": s("New start."),
                 "end": s("New end."),
                 "location": s("New location (\"\" clears it)."),
                 "description": s("New notes (\"\" clears them)."),
+                "busy": { "type": "boolean", "description": "true shows the time as busy, false as free." },
+                "repeat": s("New repeat rule as an RRULE, e.g. FREQ=WEEKLY;BYDAY=MO (\"\" stops it repeating)."),
                 "move_to_calendar": s("Id of another event calendar to move it to.")
             })), "required": ["calendar", "resource"] }
         },
@@ -242,6 +254,10 @@ async fn list_events(
         notes: Option<String>,
         #[serde(skip_serializing_if = "is_false")]
         recurring: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        repeat: Option<String>,
+        #[serde(skip_serializing_if = "is_false")]
+        free: bool,
         #[serde(skip_serializing_if = "is_false")]
         cancelled: bool,
     }
@@ -275,6 +291,8 @@ async fn list_events(
             end: o.end,
             all_day: o.all_day,
             recurring: o.recurring,
+            repeat: o.repeat,
+            free: !o.busy,
         });
     }
     Ok(listing(&list, total, "; ask for a shorter range"))
