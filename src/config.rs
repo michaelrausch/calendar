@@ -4,6 +4,7 @@
 use std::{fs, net::SocketAddr, path::Path};
 
 use anyhow::{Context, Result, bail};
+use chrono::NaiveTime;
 use chrono_tz::Tz;
 use serde::Deserialize;
 use url::Url;
@@ -23,7 +24,29 @@ pub struct Config {
     pub shortcuts: Vec<Shortcut>,
     /// The Claude API, for the AI features; they're off without it.
     pub ai: Option<AiConfig>,
+    /// The Signal bot (needs `ai`); off without it.
+    pub signal: Option<SignalConfig>,
 }
+
+/// A signal-cli-rest-api linked to the user's own number.
+pub struct SignalConfig {
+    /// Base URL of signal-cli-rest-api, e.g. `http://signal-api:8080/`.
+    pub url: Url,
+    /// The linked account, e.g. `+64211234567`.
+    pub number: String,
+    /// Sent as `X-Api-Key`, for an API behind a proxy that asks for one.
+    pub api_key: Option<String>,
+    /// When to send the good-morning message about the day; `None` for never.
+    pub morning: Option<NaiveTime>,
+    /// When to send the good-night message about tomorrow; `None` for never.
+    pub night: Option<NaiveTime>,
+    /// Minutes before a timed event to send a reminder; `None` for never.
+    pub remind_minutes: Option<u32>,
+}
+
+pub const DEFAULT_MORNING: &str = "07:30";
+pub const DEFAULT_NIGHT: &str = "21:30";
+pub const DEFAULT_REMIND_MINUTES: u32 = 15;
 
 /// Settings for the AI features. Not `Debug`: it holds the API key.
 pub struct AiConfig {
@@ -77,6 +100,31 @@ struct RawConfig {
     #[serde(default)]
     shortcut: Vec<RawShortcut>,
     ai: Option<RawAi>,
+    signal: Option<RawSignal>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawSignal {
+    url: String,
+    number: String,
+    api_key: Option<String>,
+    api_key_file: Option<String>,
+    morning: Option<String>,
+    night: Option<String>,
+    remind_minutes: Option<Number>,
+}
+
+/// "07:30", or "off" (or empty) for never; `default` when unset.
+fn time_of_day(value: Option<String>, default: &str, what: &str) -> Result<Option<NaiveTime>> {
+    let v = value.unwrap_or_else(|| default.to_owned());
+    let v = v.trim();
+    if v.is_empty() || v.eq_ignore_ascii_case("off") {
+        return Ok(None);
+    }
+    NaiveTime::parse_from_str(v, "%H:%M")
+        .map(Some)
+        .with_context(|| format!("{what} must be a time like 07:30, or \"off\""))
 }
 
 #[derive(Deserialize)]
@@ -258,8 +306,52 @@ impl RawConfig {
             None => None,
         };
 
+        let signal = match self.signal {
+            Some(s) => {
+                if ai.is_none() {
+                    bail!("the Signal bot needs the [ai] section");
+                }
+                let mut url = Url::parse(&s.url)
+                    .ok()
+                    .filter(|u| matches!(u.scheme(), "http" | "https"))
+                    .context("signal.url must be an http(s) URL")?;
+                if !url.path().ends_with('/') {
+                    url.set_path(&format!("{}/", url.path()));
+                }
+                let number = s.number.trim().to_owned();
+                let digits = number.strip_prefix('+').unwrap_or_default();
+                if !(7..=15).contains(&digits.len()) || !digits.bytes().all(|b| b.is_ascii_digit()) {
+                    bail!("signal.number must be a phone number with its country code, like +64211234567");
+                }
+                let api_key = match (s.api_key, s.api_key_file) {
+                    (None, None) => None,
+                    (key, file) => Some(secret(key, file, "signal.api_key")?),
+                };
+                let remind_minutes = match &s.remind_minutes {
+                    None => Some(DEFAULT_REMIND_MINUTES),
+                    Some(n) => {
+                        let m = n.get("signal.remind_minutes", 24.0 * 60.0)?;
+                        if m < 0.0 || m.fract() != 0.0 {
+                            bail!("signal.remind_minutes must be a whole number of minutes (0 for no reminders)");
+                        }
+                        (m > 0.0).then_some(m as u32)
+                    }
+                };
+                Some(SignalConfig {
+                    url,
+                    number,
+                    api_key,
+                    morning: time_of_day(s.morning, DEFAULT_MORNING, "signal.morning")?,
+                    night: time_of_day(s.night, DEFAULT_NIGHT, "signal.night")?,
+                    remind_minutes,
+                })
+            }
+            None => None,
+        };
+
         Ok(Config {
             ai,
+            signal,
             location,
             shortcuts,
             listen,
@@ -443,6 +535,49 @@ mod tests {
         let c = Config::from_parts(&format!("{BASE}\n[ai]\napi_key = \"k\"\n"), env).unwrap();
         assert_eq!(c.ai.unwrap().model, "claude-haiku-5-5");
         assert!(Config::from_parts(&format!("{BASE}\n[ai]\nmodel = \"x\"\n"), []).is_err());
+    }
+
+    #[test]
+    fn signal_section() {
+        let ai = "\n[ai]\napi_key = \"k\"\n";
+        assert!(Config::from_parts(BASE, []).unwrap().signal.is_none());
+        let s = Config::from_parts(
+            &format!("{BASE}{ai}[signal]\nurl = \"http://signal-api:8080\"\nnumber = \"+64211234567\"\n"),
+            [],
+        )
+        .unwrap()
+        .signal
+        .unwrap();
+        assert_eq!(s.url.as_str(), "http://signal-api:8080/");
+        assert_eq!(s.number, "+64211234567");
+        assert_eq!(s.api_key, None);
+        let env = [("CALENDAR__SIGNAL__API_KEY".to_string(), "key".to_string())];
+        let s = Config::from_parts(&format!("{BASE}{ai}[signal]\nurl = \"http://x\"\nnumber = \"+64211234567\"\n"), env)
+            .unwrap()
+            .signal
+            .unwrap();
+        assert_eq!(s.api_key.as_deref(), Some("key"));
+        // Daily messages and reminders: on by default, each can be moved or turned off.
+        let t = |s: &str| NaiveTime::parse_from_str(s, "%H:%M").unwrap();
+        assert_eq!((s.morning, s.night, s.remind_minutes), (Some(t("07:30")), Some(t("21:30")), Some(15)));
+        let s = Config::from_parts(
+            &format!("{BASE}{ai}[signal]\nurl = \"http://x\"\nnumber = \"+64211234567\"\nmorning = \"06:45\"\nnight = \"off\"\nremind_minutes = 0\n"),
+            [],
+        )
+        .unwrap()
+        .signal
+        .unwrap();
+        assert_eq!((s.morning, s.night, s.remind_minutes), (Some(t("06:45")), None, None));
+        let env = [("CALENDAR__SIGNAL__REMIND_MINUTES".to_string(), "10".to_string())];
+        let s = Config::from_parts(&format!("{BASE}{ai}[signal]\nurl = \"http://x\"\nnumber = \"+64211234567\"\n"), env)
+            .unwrap()
+            .signal
+            .unwrap();
+        assert_eq!(s.remind_minutes, Some(10));
+        assert!(Config::from_parts(&format!("{BASE}{ai}[signal]\nurl = \"http://x\"\nnumber = \"+64211234567\"\nmorning = \"7.30am\"\n"), []).is_err());
+        // Needs [ai], and a number with its country code.
+        assert!(Config::from_parts(&format!("{BASE}\n[signal]\nurl = \"http://x\"\nnumber = \"+64211234567\"\n"), []).is_err());
+        assert!(Config::from_parts(&format!("{BASE}{ai}[signal]\nurl = \"http://x\"\nnumber = \"0211234567\"\n"), []).is_err());
     }
 
     #[test]

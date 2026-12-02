@@ -4,6 +4,7 @@
 //! - [`briefing`]: a short summary of the day for the Today view
 //! - [`assistant`]: a chat that reads the calendar and proposes changes
 //! - [`helpers`]: suggest times, break a task into steps, write an event's notes
+//! - [`digest`]: the Signal bot's good-morning and good-night messages
 //!
 //! Nothing here writes to the calendar: the assistant only *proposes* changes,
 //! and the browser applies the ones the user accepts through the normal API.
@@ -12,6 +13,7 @@
 mod assistant;
 mod briefing;
 mod client;
+mod digest;
 mod helpers;
 mod parse;
 mod slots;
@@ -34,6 +36,9 @@ use crate::{
 };
 
 use client::Claude;
+
+pub(crate) use assistant::{Action, Channel};
+pub(crate) use digest::Digest;
 
 /// The AI features' client and in-memory state.
 pub struct Ai {

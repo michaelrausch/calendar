@@ -11,6 +11,7 @@ pub mod ical;
 pub mod model;
 pub mod recurrence;
 pub mod share;
+pub mod signal;
 pub mod state;
 #[cfg(test)]
 mod test_util;

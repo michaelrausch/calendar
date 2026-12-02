@@ -134,7 +134,7 @@ fn time(l: Local) -> String {
 /// The day's schedule and tasks, as plain text (the weather is added separately).
 /// Today's timed events are marked as finished, happening now or upcoming, so
 /// the model doesn't have to work that out from the clock.
-fn facts(now: NaiveDateTime, events: &[Occurrence], todos: &[crate::todos::Todo]) -> String {
+pub(super) fn facts(now: NaiveDateTime, events: &[Occurrence], todos: &[crate::todos::Todo]) -> String {
     let today = now.date();
     let mut out = format!("Today is {}.\n", today.format("%A %-d %B %Y"));
     let tomorrow = today.succ_opt().unwrap_or(today);
@@ -223,7 +223,7 @@ fn facts(now: NaiveDateTime, events: &[Occurrence], todos: &[crate::todos::Todo]
 /// The gap to the next event, worded neutrally: events that follow each other
 /// are normal. Only an overlap, or no time to get to a different place, is
 /// worded as a problem.
-fn gap_note(this: &Occurrence, next: &Occurrence) -> String {
+pub(super) fn gap_note(this: &Occurrence, next: &Occurrence) -> String {
     let minutes = (naive(next.start) - naive(this.end)).num_minutes();
     let place = |o: &Occurrence| {
         o.location
@@ -271,8 +271,8 @@ fn notable_day(w: &Value, today: NaiveDate) -> Option<usize> {
 /// a nice day, high UV, and (in the evening before a workday) whether
 /// tomorrow suits biking to work. An ordinary day gives no lines at all.
 #[derive(Default, Debug, PartialEq)]
-struct WeatherFacts {
-    lines: Vec<String>,
+pub(super) struct WeatherFacts {
+    pub(super) lines: Vec<String>,
     /// The verdicts alone, for the cache key (the numbers drift).
     signature: String,
 }
@@ -280,7 +280,7 @@ struct WeatherFacts {
 /// UV index from which sunscreen is worth a mention ("high" on the WHO scale).
 const HIGH_UV: f64 = 6.0;
 
-fn weather_facts(w: &Value, now: NaiveDateTime) -> WeatherFacts {
+pub(super) fn weather_facts(w: &Value, now: NaiveDateTime) -> WeatherFacts {
     let mut out = WeatherFacts::default();
     let today = now.date();
     let daily = &w["daily"];
@@ -319,41 +319,58 @@ fn weather_facts(w: &Value, now: NaiveDateTime) -> WeatherFacts {
     }
 
     // In the evening before a workday: can the user bike to work tomorrow?
-    let tomorrow = today.succ_opt().unwrap_or(today);
     if now.hour() >= 17
-        && tomorrow.weekday().num_days_from_monday() < 5
-        && let Some(j) = index(tomorrow)
+        && let Some((signature, line)) = bike_tomorrow(w, today)
     {
-        let code = daily["weather_code"][j].as_i64().unwrap_or(-1);
-        let rain = num("precipitation_probability_max", j).unwrap_or(100.0);
-        let hi = num("temperature_2m_max", j).unwrap_or(0.0);
-        let wind = num("wind_speed_10m_max", j).unwrap_or(99.0);
-        let morning = hourly_at(w, tomorrow, 8).unwrap_or(hi - 5.0);
-        let mut against = Vec::new();
-        if rain > 20.0 || matches!(code, 51..=67 | 80..=82 | 95..=99) {
-            against.push(format!("{rain:.0}% chance of rain"));
-        }
-        if wind > 20.0 {
-            against.push(format!("wind up to {wind:.0} km/h"));
-        }
-        if hi < 16.0 || morning < 10.0 {
-            against.push(format!("only {morning:.0}°C at 8 am, up to {hi:.0}°C"));
-        }
-        if against.is_empty() {
-            out.signature.push_str("bike:yes;");
-            out.lines.push(format!(
-                "Biking to work tomorrow looks good: {morning:.0}°C at 8 am, up to {hi:.0}°C, \
-{rain:.0}% chance of rain, wind up to {wind:.0} km/h. End with one short sentence saying so."
-            ));
-        } else {
-            out.signature.push_str("bike:no;");
-            out.lines.push(format!(
-                "Biking to work tomorrow doesn't look good: {}. End with one short sentence saying so.",
-                against.join(", ")
-            ));
-        }
+        out.signature.push_str(signature);
+        out.lines.push(line);
     }
     out
+}
+
+/// Whether the day after `today` suits biking to work, if it's a workday in
+/// the forecast: `(signature, line for the prompt)`.
+pub(super) fn bike_tomorrow(w: &Value, today: NaiveDate) -> Option<(&'static str, String)> {
+    let tomorrow = today.succ_opt()?;
+    if tomorrow.weekday().num_days_from_monday() >= 5 {
+        return None;
+    }
+    let daily = &w["daily"];
+    let s = tomorrow.format("%Y-%m-%d").to_string();
+    let j = daily["time"].as_array()?.iter().position(|t| t == &s)?;
+    let num = |key: &str| daily[key][j].as_f64();
+    let code = daily["weather_code"][j].as_i64().unwrap_or(-1);
+    let rain = num("precipitation_probability_max").unwrap_or(100.0);
+    let hi = num("temperature_2m_max").unwrap_or(0.0);
+    let wind = num("wind_speed_10m_max").unwrap_or(99.0);
+    let morning = hourly_at(w, tomorrow, 8).unwrap_or(hi - 5.0);
+    let mut against = Vec::new();
+    if rain > 20.0 || matches!(code, 51..=67 | 80..=82 | 95..=99) {
+        against.push(format!("{rain:.0}% chance of rain"));
+    }
+    if wind > 20.0 {
+        against.push(format!("wind up to {wind:.0} km/h"));
+    }
+    if hi < 16.0 || morning < 10.0 {
+        against.push(format!("only {morning:.0}°C at 8 am, up to {hi:.0}°C"));
+    }
+    Some(if against.is_empty() {
+        (
+            "bike:yes;",
+            format!(
+                "Biking to work tomorrow looks good: {morning:.0}°C at 8 am, up to {hi:.0}°C, \
+{rain:.0}% chance of rain, wind up to {wind:.0} km/h. End with one short sentence saying so."
+            ),
+        )
+    } else {
+        (
+            "bike:no;",
+            format!(
+                "Biking to work tomorrow doesn't look good: {}. End with one short sentence saying so.",
+                against.join(", ")
+            ),
+        )
+    })
 }
 
 /// The hourly temperature on `day` at `hour`:00.
@@ -366,7 +383,7 @@ fn hourly_at(w: &Value, day: NaiveDate, hour: u32) -> Option<f64> {
 
 /// "Weather today: rain, 12–17°C, up to 80% chance of rain; rain likely 15:00–19:00.",
 /// or `None` on an ordinary day.
-fn weather_line(w: &Value, today: NaiveDate) -> Option<String> {
+pub(super) fn weather_line(w: &Value, today: NaiveDate) -> Option<String> {
     let date = today.format("%Y-%m-%d").to_string();
     let daily = &w["daily"];
     let i = notable_day(w, today)?;

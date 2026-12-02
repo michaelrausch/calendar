@@ -39,6 +39,22 @@ allowed_subject = ""
 # api_key_file = "/run/secrets/anthropic"   # or api_key = "sk-ant-..."
 # model = "claude-haiku-5-5"                # default; any Claude model ID
 
+# Optional: talk to the assistant over Signal (needs [ai]). Uses a
+# signal-cli-rest-api container in MODE=json-rpc, linked to your own number:
+# message yourself in Note to Self and the bot answers there. It ignores
+# everyone else. Proposed changes are listed with numbers; reply "yes", "1 3" or "no".
+# A conversation starts over after 30 minutes' pause, or when you send "new".
+# [signal]
+# url = "http://signal-api:8080"            # from inside Docker: a shared network or host.docker.internal
+# number = "+64211234567"
+# api_key_file = "/run/secrets/signal"      # optional, sent as X-Api-Key; or api_key = "..."
+# It also messages you unasked: a good-morning note about the day, a good-night
+# note about tomorrow (times in your timezone; "off" for never), and a reminder
+# before each timed event (0 for none).
+# morning = "07:30"
+# night = "21:30"
+# remind_minutes = 15
+
 # Optional: quick links on the Today view, in order; keys 1–9 open them there.
 # color (#rrggbb) is optional.
 # [[shortcut]]

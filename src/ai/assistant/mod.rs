@@ -7,7 +7,12 @@
 //! browser shows as a card, and only the cards the user applies are sent,
 //! through the normal write API with the item's ETag. Conversations live in
 //! memory for a couple of hours.
+//!
+//! The Signal bot ([`crate::signal`]) talks to the same assistant through
+//! [`Ai::converse`], and applies the proposals the user confirms with
+//! [`Action::apply`].
 
+mod apply;
 mod propose;
 mod tools;
 
@@ -26,6 +31,7 @@ use crate::{edit::check_required, error::AppError, state::AppState};
 
 use super::{Ai, ai, now_text};
 use propose::{Proposal, Seen, seen_key};
+pub(crate) use tools::MOCHI;
 
 /// Model turns per user message (each may call several tools).
 const MAX_STEPS: usize = 12;
@@ -67,6 +73,16 @@ struct Lease<'a> {
 }
 
 impl Ai {
+    /// Whether conversation `id` is still kept (not expired or evicted).
+    pub(crate) fn has_conversation(&self, id: &str) -> bool {
+        let all = self.conversations.lock().unwrap_or_else(PoisonError::into_inner);
+        match all.get(id) {
+            Some(Entry::Idle { touched, .. }) => touched.elapsed() < IDLE,
+            Some(Entry::Busy) => true,
+            None => false,
+        }
+    }
+
     /// Lend out a conversation (a new one when `id` is `None`).
     fn lease(&self, id: Option<&str>) -> Result<Lease<'_>, AppError> {
         let mut all = self.conversations.lock().unwrap_or_else(PoisonError::into_inner);
@@ -145,6 +161,31 @@ pub struct Action {
     proposal: Proposal,
 }
 
+impl Action {
+    pub(crate) fn id(&self) -> &str {
+        &self.id
+    }
+
+    /// One line saying what it changes.
+    pub(crate) fn summary(&self) -> &str {
+        &self.proposal.summary
+    }
+}
+
+/// Where the user is talking to the assistant; the prompt says how proposals reach them.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Channel {
+    Web,
+    Signal,
+}
+
+/// The assistant's answer to one message.
+pub(crate) struct Turn {
+    pub conversation: String,
+    pub reply: String,
+    pub actions: Vec<Action>,
+}
+
 #[derive(Deserialize)]
 pub struct ChatRequest {
     /// Omit to start a conversation.
@@ -169,16 +210,35 @@ pub async fn chat(
     State(state): State<AppState>,
     Json(req): Json<ChatRequest>,
 ) -> Result<Json<ChatResponse>, AppError> {
-    let ai = ai(&state)?;
-    check_required(&req.message, MAX_MESSAGE, "the message")?;
-    let mut conv = ai.lease(req.conversation.as_deref())?;
+    let turn = ai(&state)?
+        .converse(&state, Channel::Web, req.conversation.as_deref(), &req.message, &req.applied, &req.skipped)
+        .await?;
+    Ok(Json(ChatResponse { conversation: turn.conversation, reply: turn.reply, actions: turn.actions }))
+}
 
-    let note = conv.note(&state, &req.applied, &req.skipped);
-    push_user_text(&mut conv.messages, format!("{note}\n\n{}", req.message.trim()));
+impl Ai {
+    /// Answer one user message in conversation `id` (a new one when `None`).
+    /// `applied` and `skipped` are ids of earlier proposals and what the user did with them.
+    pub(crate) async fn converse(
+        &self,
+        state: &AppState,
+        channel: Channel,
+        id: Option<&str>,
+        message: &str,
+        applied: &[String],
+        skipped: &[String],
+    ) -> Result<Turn, AppError> {
+        check_required(message, MAX_MESSAGE, "the message")?;
+        let mut conv = self.lease(id)?;
 
-    // On failure the conversation still goes back (when `conv` drops), so the user can retry in it.
-    let (reply, actions) = run(&state, ai, &mut conv).await?;
-    Ok(Json(ChatResponse { conversation: conv.id.clone(), reply, actions }))
+        let note = conv.note(state, applied, skipped);
+        drop_old_listings(&mut conv.messages);
+        push_user_text(&mut conv.messages, format!("{note}\n\n{}", message.trim()));
+
+        // On failure the conversation still goes back (when `conv` drops), so the user can retry in it.
+        let (reply, actions) = run(state, self, channel, &mut conv).await?;
+        Ok(Turn { conversation: conv.id.clone(), reply, actions })
+    }
 }
 
 impl Conversation {
@@ -227,6 +287,25 @@ impl Conversation {
     }
 }
 
+/// Tool results longer than this (the listings) are dropped from earlier turns;
+/// shorter ones, like "Proposed to the user: …", stay.
+const KEEP_RESULT: usize = 300;
+const DROPPED: &str = "[Removed to save space; it may be out of date. Look it up again if you need it.]";
+
+/// Before a new user message: replace the listings from earlier turns, which are
+/// most of a conversation's size, with a note. The text of the conversation
+/// stays, and the items listed stay in `seen`, so proposals about them still work.
+fn drop_old_listings(messages: &mut [Value]) {
+    for m in messages.iter_mut().filter(|m| m["role"] == "user") {
+        let Some(blocks) = m["content"].as_array_mut() else { continue };
+        for b in blocks.iter_mut().filter(|b| b["type"] == "tool_result") {
+            if b["content"].as_str().is_some_and(|c| c.len() > KEEP_RESULT) {
+                b["content"] = json!(DROPPED);
+            }
+        }
+    }
+}
+
 /// Add the user's text. After a turn that ended on tool results (the step
 /// limit), the text joins that message so user and assistant still alternate.
 fn push_user_text(messages: &mut Vec<Value>, text: String) {
@@ -244,9 +323,10 @@ fn push_user_text(messages: &mut Vec<Value>, text: String) {
 async fn run(
     state: &AppState,
     ai: &Ai,
+    channel: Channel,
     conv: &mut Conversation,
 ) -> Result<(String, Vec<Action>), AppError> {
-    let system = tools::system(state.timezone.name());
+    let system = tools::system(state.timezone.name(), channel);
     let definitions = tools::definitions();
     let mut actions = Vec::new();
     let mut said = Vec::new();
@@ -288,7 +368,7 @@ async fn run(
                 Ok(Output::Text(t)) => (t, false),
                 Ok(Output::Proposed(a)) => {
                     let t = format!(
-                        "Proposed to the user as a card: {}. It is applied only if they press Apply.",
+                        "Proposed to the user: {}. It is applied only if they accept it.",
                         a.proposal.summary
                     );
                     actions.push(*a);
@@ -356,6 +436,24 @@ mod tests {
         drop(again);
         assert_eq!(ai.lease(Some(&id)).unwrap().next_action, 7);
         assert!(err(ai.lease(Some("nope"))).contains("expired"));
+    }
+
+    #[test]
+    fn old_listings_are_dropped() {
+        let long = "x".repeat(KEEP_RESULT + 1);
+        let mut m = vec![
+            json!({ "role": "user", "content": [{ "type": "text", "text": long }] }),
+            json!({ "role": "assistant", "content": [{ "type": "tool_use", "id": "t1" }, { "type": "tool_use", "id": "t2" }] }),
+            json!({ "role": "user", "content": [
+                { "type": "tool_result", "tool_use_id": "t1", "content": long },
+                { "type": "tool_result", "tool_use_id": "t2", "content": "Proposed to the user: x." }
+            ] }),
+        ];
+        drop_old_listings(&mut m);
+        assert_eq!(m[0]["content"][0]["text"], long);
+        assert_eq!(m[2]["content"][0]["content"], DROPPED);
+        assert_eq!(m[2]["content"][0]["tool_use_id"], "t1");
+        assert_eq!(m[2]["content"][1]["content"], "Proposed to the user: x.");
     }
 
     #[test]

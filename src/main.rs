@@ -19,6 +19,10 @@ async fn main() -> anyhow::Result<()> {
         tracing::warn!(error = %e, "could not reach Radicale yet");
     }
 
+    if let Some(signal) = config.signal {
+        tokio::spawn(calendar::signal::run(state.clone(), signal));
+    }
+
     let listener = TcpListener::bind(config.listen)
         .await
         .with_context(|| format!("binding {}", config.listen))?;

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import Mochi from './Mochi.svelte';
 	import { tick } from 'svelte';
 
 	import { ApiError, api, applyAction } from '#lib/api.ts';
@@ -33,6 +34,15 @@
 	let status = $state<Record<string, Status>>({});
 	let message = $state('');
 	let busy = $state(false);
+	/** Mochi is briefly happy after an answer or an applied change. */
+	let cheer = $state(false);
+	let cheerTimer: ReturnType<typeof setTimeout> | undefined;
+	function celebrate() {
+		cheer = true;
+		clearTimeout(cheerTimer);
+		cheerTimer = setTimeout(() => (cheer = false), 1800);
+	}
+	const mood = $derived(busy ? 'thinking' : cheer ? 'happy' : 'idle');
 	let error = $state<string | null>(null);
 	/** Decisions not yet reported to the assistant. */
 	let applied: string[] = [];
@@ -98,6 +108,7 @@
 			skipped = skipped.filter((id) => !report.skipped.includes(id));
 			for (const a of r.actions) status[a.id] = { state: 'pending' };
 			turns.push({ role: 'assistant', text: r.reply, actions: r.actions });
+			celebrate();
 		} catch (err) {
 			error = describe(err, 'The assistant could not answer');
 			// Put the message back so it can be sent again.
@@ -121,6 +132,7 @@
 		try {
 			const r = await applyAction(a);
 			status[a.id] = { state: 'applied' };
+			celebrate();
 			applied.push(a.id);
 			// Later proposals for the same item need its new ETag (and place, if it moved).
 			if (r && 'resource' in r) {
@@ -208,25 +220,25 @@
 <button
 	type="button"
 	class="launcher"
-	title="Ask the assistant (⌘K or /)"
-	aria-label="Open the assistant"
+	title="Ask Mochi (⌘K or /)"
+	aria-label="Open Mochi, the assistant"
 	onclick={() => (open = true)}
 >
-	✦
+	<Mochi size={58} {mood} />
 </button>
 
 <dialog bind:this={dialog} class="spot" onclose={() => (open = false)} onclick={onbackdrop} aria-label="Assistant">
 	{#if open}
 		<form onsubmit={send}>
 			<div class="composer">
-				<span class="spark" aria-hidden="true">✦</span>
+				<span class="spark"><Mochi size={44} {mood} /></span>
 				<textarea
 					bind:this={input}
 					bind:value={message}
 					rows="1"
 					maxlength="4000"
-					placeholder="Ask your calendar anything…"
-					aria-label="Ask the assistant"
+					placeholder="Ask Mochi anything…"
+					aria-label="Ask Mochi"
 					oninput={fit}
 					onkeydown={(e) => {
 						if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) send(e);
@@ -343,7 +355,7 @@
 			{#if busy}
 				<div class="msg assistant thinking" aria-live="polite">
 					<span class="dots"><span></span><span></span><span></span></span>
-					Checking your calendar…
+					Mochi is peeking at your calendar…
 				</div>
 			{/if}
 
@@ -407,19 +419,21 @@
 		right: 1rem;
 		bottom: 1rem;
 		z-index: 30;
-		width: 3.25rem;
-		height: 3.25rem;
-		border-radius: 50%;
+		width: 4.25rem;
+		height: 4.25rem;
+		border-radius: 38%;
 		border: none;
 		cursor: pointer;
 		display: grid;
-		place-items: center;
-		color: white;
-		font-size: 1.3rem;
+		place-items: end center;
+		overflow: hidden;
+		padding: 0;
 		background:
-			radial-gradient(circle at 30% 30%, rgb(255 255 255 / 0.45), transparent 50%),
-			conic-gradient(from 200deg, var(--accent), #e5484d, #f5a524, var(--accent));
-		box-shadow: 0 10px 24px -8px color-mix(in srgb, var(--accent) 80%, transparent);
+			radial-gradient(circle at 30% 20%, rgb(255 255 255 / 0.18), transparent 45%),
+			#141210;
+		box-shadow:
+			inset 0 0 0 2px rgb(255 255 255 / 0.08),
+			0 12px 26px -10px rgb(0 0 0 / 0.6);
 		transition: transform 0.18s cubic-bezier(0.2, 0.9, 0.3, 1.3);
 	}
 	.launcher:hover {
@@ -709,9 +723,9 @@
 	}
 	.spark {
 		flex: none;
-		font-size: 1.35rem;
-		color: var(--accent);
+		display: grid;
 	}
+
 	textarea {
 		flex: 1;
 		font: inherit;
