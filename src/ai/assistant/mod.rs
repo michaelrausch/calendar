@@ -232,7 +232,10 @@ impl Ai {
         let mut conv = self.lease(id)?;
 
         let note = conv.note(state, applied, skipped);
-        drop_old_listings(&mut conv.messages);
+        // The history is only ever appended to: each thinking block is bound to
+        // everything before it, so editing an earlier message (say, to cut old
+        // listings) makes the API reject the conversation. It also keeps the
+        // prompt cache warm.
         push_user_text(&mut conv.messages, format!("{note}\n\n{}", message.trim()));
 
         // On failure the conversation still goes back (when `conv` drops), so the user can retry in it.
@@ -284,25 +287,6 @@ impl Conversation {
             },
         );
         Action { id, proposal }
-    }
-}
-
-/// Tool results longer than this (the listings) are dropped from earlier turns;
-/// shorter ones, like "Proposed to the user: …", stay.
-const KEEP_RESULT: usize = 300;
-const DROPPED: &str = "[Removed to save space; it may be out of date. Look it up again if you need it.]";
-
-/// Before a new user message: replace the listings from earlier turns, which are
-/// most of a conversation's size, with a note. The text of the conversation
-/// stays, and the items listed stay in `seen`, so proposals about them still work.
-fn drop_old_listings(messages: &mut [Value]) {
-    for m in messages.iter_mut().filter(|m| m["role"] == "user") {
-        let Some(blocks) = m["content"].as_array_mut() else { continue };
-        for b in blocks.iter_mut().filter(|b| b["type"] == "tool_result") {
-            if b["content"].as_str().is_some_and(|c| c.len() > KEEP_RESULT) {
-                b["content"] = json!(DROPPED);
-            }
-        }
     }
 }
 
@@ -436,24 +420,6 @@ mod tests {
         drop(again);
         assert_eq!(ai.lease(Some(&id)).unwrap().next_action, 7);
         assert!(err(ai.lease(Some("nope"))).contains("expired"));
-    }
-
-    #[test]
-    fn old_listings_are_dropped() {
-        let long = "x".repeat(KEEP_RESULT + 1);
-        let mut m = vec![
-            json!({ "role": "user", "content": [{ "type": "text", "text": long }] }),
-            json!({ "role": "assistant", "content": [{ "type": "tool_use", "id": "t1" }, { "type": "tool_use", "id": "t2" }] }),
-            json!({ "role": "user", "content": [
-                { "type": "tool_result", "tool_use_id": "t1", "content": long },
-                { "type": "tool_result", "tool_use_id": "t2", "content": "Proposed to the user: x." }
-            ] }),
-        ];
-        drop_old_listings(&mut m);
-        assert_eq!(m[0]["content"][0]["text"], long);
-        assert_eq!(m[2]["content"][0]["content"], DROPPED);
-        assert_eq!(m[2]["content"][0]["tool_use_id"], "t1");
-        assert_eq!(m[2]["content"][1]["content"], "Proposed to the user: x.");
     }
 
     #[test]
