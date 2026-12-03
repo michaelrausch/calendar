@@ -78,13 +78,30 @@ const readBody = (req) =>
 // Mirror the real API's all-day rule: date-only strings.
 const norm = (s) => (s.length === 16 ? `${s}:00` : s);
 let etagN = 1;
+// Whether a calendar server is connected (the connect screen shows when it isn't).
+let connected = true;
 
 http
 	.createServer(async (req, res) => {
 		const url = new URL(req.url, 'http://x');
 		if (url.pathname === '/__reset' && req.method === 'POST') {
 			reset();
+			connected = true;
 			return send(res, 204);
+		}
+		// Test hook: start from a signed-in person with no calendar server connected.
+		if (url.pathname === '/__unconnect' && req.method === 'POST') {
+			connected = false;
+			return send(res, 204);
+		}
+		if (url.pathname === '/api/account' && req.method === 'PUT') {
+			const body = await readBody(req);
+			if (!body.url || !body.username || !body.password) return send(res, 400, { error: 'enter the server address, username and password' });
+			if (body.password !== 'good') {
+				return send(res, 400, { error: 'The server rejected that username or password. Services like iCloud, Fastmail and Google need an app-specific password, not your usual one.' });
+			}
+			connected = true;
+			return send(res, 200, { url: `https://${body.url}/`, username: body.username, calendars: ['Personal', 'Work'] });
 		}
 		const tm =url.pathname.match(/^\/api\/todos\/([^/]+)(?:\/([^/]+))?(\/complete)?$/);
 		if (tm && req.method !== 'GET') {
@@ -153,7 +170,7 @@ http
 			o.id = `${o.calendar}/${o.resource}/x`;
 			return send(res, 200, { calendar: o.calendar, resource: o.resource, uid: o.uid, etag: o.etag });
 		}
-		if (url.pathname === '/api/me') return json(res, { name: 'Michael Rausch', email: 'me@example.com', timezone: 'Pacific/Auckland', location: { latitude: -41.29, longitude: 174.78 }, shortcuts: [
+		if (url.pathname === '/api/me') return json(res, { connected, name: 'Michael Rausch', email: 'me@example.com', timezone: 'Pacific/Auckland', location: { latitude: -41.29, longitude: 174.78 }, shortcuts: [
 			{ name: 'Outlook', url: 'https://outlook.live.com/mail/', color: '#0f6cbd' },
 			{ name: 'Proton Mail', url: 'https://mail.proton.me/', color: '#6d4aff' },
 			{ name: 'Messenger', url: 'https://www.messenger.com/', color: '#0a7cff' }

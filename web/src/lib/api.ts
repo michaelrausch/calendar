@@ -3,6 +3,7 @@ import type {
 	CalendarInfo,
 	ChatReply,
 	Completed,
+	ConnectedAccount,
 	EventBody,
 	Me,
 	Occurrence,
@@ -106,6 +107,10 @@ export const api = {
 		request<Completed>(`/api/todos/${path(calendar, resource)}/complete`, json('POST', { done }, etag)),
 	deleteTodo: (calendar: string, resource: string, etag: string | null) =>
 		del(`/api/todos/${path(calendar, resource)}`, etag),
+	/** Connect a CalDAV server (a bare domain is fine). Saved only if the login works. */
+	connectAccount: (body: { url: string; username: string; password: string }) =>
+		request<ConnectedAccount>('/api/account', json('PUT', body)),
+
 	/** Ends the session. `redirect` is where to go next to end the identity provider's session too. */
 	logout: () => request<{ redirect: string | null }>('/auth/logout', { method: 'POST' }),
 

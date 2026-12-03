@@ -37,6 +37,7 @@
 	import EventDetails from '#lib/components/EventDetails.svelte';
 	import EventEditor from '#lib/components/EventEditor.svelte';
 	import MiniMonth from '#lib/components/MiniMonth.svelte';
+	import ConnectCalendar from '#lib/components/ConnectCalendar.svelte';
 	import SignIn from '#lib/components/SignIn.svelte';
 	import SkyControl from '#lib/components/SkyControl.svelte';
 	import TaskEditor from '#lib/components/TaskEditor.svelte';
@@ -50,6 +51,8 @@
 	let signedOut = $state(false);
 	/** No session (first visit, or it expired): show the sign-in page. */
 	let needsLogin = $state(false);
+	/** Signed in, but no calendar server connected yet. */
+	let needsConnect = $state(false);
 
 	const calendars = new Calendars();
 	const todos = new TodoList(calendars.visibleTasks);
@@ -307,21 +310,26 @@
 		});
 	}
 
+	/** Load the signed-in person's data, or ask them to connect a calendar first. */
+	async function start() {
+		try {
+			me = await api.me();
+		} catch (e) {
+			// A 401 already switched to the sign-in page.
+			if (!(e instanceof ApiError && e.status === 401)) error = describe(e, 'Could not reach the server');
+			return;
+		}
+		needsConnect = me.connected === false;
+		if (needsConnect) return;
+		await loadCalendars();
+		options = buildOptions(me.timezone);
+		await Promise.all([loadTodos(), loadToday(), forecast.load(true)]);
+		lastRefresh = Date.now();
+	}
+
 	onMount(() => {
 		whenUnauthorized(() => (needsLogin = true));
-		(async () => {
-			try {
-				me = await api.me();
-			} catch (e) {
-				// A 401 already switched to the sign-in page.
-				if (!(e instanceof ApiError && e.status === 401)) error = describe(e, 'Could not reach the server');
-				return;
-			}
-			await loadCalendars();
-			options = buildOptions(me.timezone);
-			await Promise.all([loadTodos(), loadToday(), forecast.load(true)]);
-			lastRefresh = Date.now();
-		})();
+		start();
 
 		let lastDay = today;
 		const tick = setInterval(() => {
@@ -368,6 +376,13 @@
 
 {#if signedOut || needsLogin}
 	<SignIn greeting={greeting(theme.clock.hour)} {now} farewell={signedOut} />
+{:else if needsConnect}
+	<ConnectCalendar
+		greeting={greeting(theme.clock.hour)}
+		name={firstName(me?.name) || null}
+		onconnected={start}
+		onsignout={logout}
+	/>
 {:else if !me && !error}
 	<!-- Checking the session: show nothing rather than flash the sign-in page. -->
 {:else}

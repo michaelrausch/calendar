@@ -11,6 +11,16 @@ export interface Me {
 	shortcuts?: Shortcut[];
 	/** The AI features are configured (`[ai]`). */
 	ai?: boolean;
+	/** Whether a calendar server is connected; without one there is nothing to show. */
+	connected?: boolean;
+}
+
+/** The result of connecting a calendar server. */
+export interface ConnectedAccount {
+	url: string;
+	username: string;
+	/** Names of the calendars found. */
+	calendars: string[];
 }
 
 export interface Shortcut {
