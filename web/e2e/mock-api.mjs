@@ -118,6 +118,8 @@ http
 				sandbox: true
 			});
 		}
+		if (url.pathname === '/auth/info') return json(res, { signups: true, terms_url: 'https://example.com/terms', privacy_url: 'https://example.com/privacy' });
+		if (url.pathname === '/api/profile' && req.method === 'DELETE') return send(res, 204);
 		if (url.pathname === '/api/billing/checkout' && req.method === 'POST') return json(res, { url: '/?_ptxn=txn_test' });
 		if (url.pathname === '/api/billing/portal' && req.method === 'POST') return json(res, { url: '/?portal=1' });
 		// Test hook: start from a signed-in person with no calendar server connected.

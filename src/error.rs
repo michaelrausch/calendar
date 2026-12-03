@@ -19,6 +19,9 @@ pub enum AppError {
     /// usable calendar account yet.
     #[error("{0}")]
     NotConnected(String),
+    /// Too many requests of some kind from this person.
+    #[error("{0}")]
+    TooManyRequests(String),
     /// The free trial is over and there's no subscription.
     #[error("{0}")]
     PaymentRequired(&'static str),
@@ -48,6 +51,7 @@ impl IntoResponse for AppError {
             AppError::Forbidden(_) => (StatusCode::FORBIDDEN, self.to_string()),
             AppError::BadRequest(_) => (StatusCode::BAD_REQUEST, self.to_string()),
             AppError::NotConnected(_) => (StatusCode::CONFLICT, self.to_string()),
+            AppError::TooManyRequests(_) => (StatusCode::TOO_MANY_REQUESTS, self.to_string()),
             AppError::PaymentRequired(_) => (StatusCode::PAYMENT_REQUIRED, self.to_string()),
             AppError::PreconditionRequired => (StatusCode::PRECONDITION_REQUIRED, self.to_string()),
             AppError::Upstream(_) => (StatusCode::BAD_GATEWAY, self.to_string()),

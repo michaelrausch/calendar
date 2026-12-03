@@ -92,6 +92,29 @@ do not. The owner is never charged, and without `[billing]` nobody is.
 New accounts are also asked for their time zone (and, optionally, where they
 are) before the calendar first opens.
 
+## Running it for other people
+
+Beyond billing, a few things matter once strangers sign up:
+
+- **Limits**: AI requests cost money, so everyone but the owner is limited to 12
+  a minute and `ai.daily_limit` (default 200) a day; over that, the API answers
+  `429`. Connecting a calendar server is limited to 10 attempts per 10 minutes.
+- **Leaving**: *Account* in the top bar has **Download my data**
+  (`GET /api/export`: profile, settings, the calendar server's address and
+  username (never the password), share links, subscription status) and
+  **Delete account** (`DELETE /api/profile`). Deleting ends any Paddle
+  subscription first (if that fails, nothing is deleted), then removes the
+  account, settings, share links and session. Events and tasks live on the
+  person's own calendar server and aren't touched. The owner's account can't be
+  deleted this way.
+- **Legal**: set `[legal]` links to your terms and privacy policy; the sign-in
+  page shows them. You need to write these yourself.
+- **Monitoring**: `/healthz` returns `503` when the database can't be reached,
+  so point an uptime monitor or load balancer at it. Logs are structured
+  (`RUST_LOG=info`); sign-ups, connections, deletions and Paddle failures are logged.
+- **Backups**: everything is in one SQLite file (`database.path`). Back it up
+  with `sqlite3 calendar.db ".backup backup.db"` rather than copying the live file.
+
 ## Running from source
 
 1. Follow steps 1 and 2 above.
@@ -172,6 +195,9 @@ Add an `[ai]` section to the config with a Claude API key (see `config.example.t
 | GET | `/api/billing` | `{enabled, access, until, status, client_token, sandbox}`; `access` is `free`, `trial`, `subscribed` or `locked` |
 | POST | `/api/billing/checkout` | `{url}` that opens Paddle's payment form |
 | POST | `/api/billing/portal` | `{url}` of Paddle's customer portal (needs a subscription) |
+| GET | `/api/export` | A JSON download of what the service holds about you |
+| DELETE | `/api/profile` | Delete your account (cancels any subscription first) |
+| GET | `/auth/info` | Public: `{signups, terms_url, privacy_url}` for the sign-in page |
 | POST | `/webhooks/paddle` | Paddle's notifications. Public: authenticated by `Paddle-Signature`, not by session |
 | GET | `/api/calendars` | `[{id, name, color, description, components: ["event"\|"todo"], ctag}]` |
 | GET | `/api/events?start=&end=[&calendars=a,b]` | Occurrences with repeating events expanded, in the configured zone. Range up to 400 days. |

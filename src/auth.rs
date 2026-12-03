@@ -168,6 +168,7 @@ pub fn router() -> Router<AppState> {
         .route("/auth/login", get(login))
         .route("/auth/callback", get(callback))
         .route("/auth/logout", post(logout))
+        .route("/auth/info", get(info))
 }
 
 #[derive(Deserialize)]
@@ -301,6 +302,23 @@ struct LoggedOut {
     /// Where to send the browser next to end the provider's session as well
     /// (Auth0 keeps you signed in otherwise); `null` when there is nowhere to go.
     redirect: Option<String>,
+}
+
+#[derive(Serialize)]
+struct Info {
+    /// Whether anyone can create an account (so the sign-in page offers it).
+    signups: bool,
+    terms_url: Option<String>,
+    privacy_url: Option<String>,
+}
+
+/// What the sign-in page needs before anyone is logged in.
+async fn info(State(state): State<AppState>) -> Json<Info> {
+    Json(Info {
+        signups: state.oidc.signups,
+        terms_url: state.legal.terms_url.as_ref().map(|u| u.to_string()),
+        privacy_url: state.legal.privacy_url.as_ref().map(|u| u.to_string()),
+    })
 }
 
 async fn logout(State(state): State<AppState>, session: Session) -> Result<Json<LoggedOut>, AppError> {

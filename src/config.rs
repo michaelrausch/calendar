@@ -38,8 +38,17 @@ pub struct Config {
     pub ai: Option<AiConfig>,
     /// The Signal bot (needs `ai`); off without it.
     pub signal: Option<SignalConfig>,
+    /// Where the terms of service and privacy policy are published.
+    pub legal: LegalConfig,
     /// Paddle, for charging people. Without it nobody is charged or locked out.
     pub billing: Option<BillingConfig>,
+}
+
+/// Links shown at sign-in; people accept them by signing in.
+#[derive(Debug, Clone, Default)]
+pub struct LegalConfig {
+    pub terms_url: Option<Url>,
+    pub privacy_url: Option<Url>,
 }
 
 /// Paddle Billing. Not `Debug`: it holds secrets.
@@ -88,8 +97,11 @@ pub struct AiConfig {
     pub api_key: String,
     /// Claude model ID, e.g. `claude-haiku-5-5`.
     pub model: String,
+    /// AI requests per person per day (the owner is exempt); 0 for no limit.
+    pub daily_limit: u32,
 }
 
+pub const DEFAULT_AI_DAILY_LIMIT: u32 = 200;
 pub const DEFAULT_AI_MODEL: &str = "claude-haiku-5-5";
 
 /// A quick link on the Today view.
@@ -170,6 +182,15 @@ struct RawConfig {
     ai: Option<RawAi>,
     signal: Option<RawSignal>,
     billing: Option<RawBilling>,
+    #[serde(default)]
+    legal: RawLegal,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct RawLegal {
+    terms_url: Option<String>,
+    privacy_url: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -217,6 +238,7 @@ struct RawAi {
     api_key: Option<String>,
     api_key_file: Option<String>,
     model: Option<String>,
+    daily_limit: Option<Number>,
 }
 
 #[derive(Deserialize)]
@@ -475,6 +497,16 @@ impl RawConfig {
                     .map(|m| m.trim().to_owned())
                     .filter(|m| !m.is_empty())
                     .unwrap_or_else(|| DEFAULT_AI_MODEL.to_owned()),
+                daily_limit: match &a.daily_limit {
+                    None => DEFAULT_AI_DAILY_LIMIT,
+                    Some(n) => {
+                        let d = n.get("ai.daily_limit", 1e6)?;
+                        if d < 0.0 || d.fract() != 0.0 {
+                            bail!("ai.daily_limit must be a whole number (0 for no limit)");
+                        }
+                        d as u32
+                    }
+                },
             }),
             None => None,
         };
@@ -564,7 +596,23 @@ impl RawConfig {
             None => None,
         };
 
+        let link = |v: Option<String>, what: &str| -> Result<Option<Url>> {
+            v.filter(|u| !u.trim().is_empty())
+                .map(|u| {
+                    Url::parse(u.trim())
+                        .ok()
+                        .filter(|u| matches!(u.scheme(), "http" | "https"))
+                        .with_context(|| format!("legal.{what} must be an http(s) URL"))
+                })
+                .transpose()
+        };
+        let legal = LegalConfig {
+            terms_url: link(self.legal.terms_url, "terms_url")?,
+            privacy_url: link(self.legal.privacy_url, "privacy_url")?,
+        };
+
         Ok(Config {
+            legal,
             ai,
             signal,
             billing,

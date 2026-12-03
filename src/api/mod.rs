@@ -6,6 +6,7 @@
 
 pub(crate) mod account;
 pub(crate) mod billing;
+pub(crate) mod profile;
 pub(crate) mod read;
 pub(crate) mod settings;
 pub(crate) mod write;
@@ -20,6 +21,7 @@ pub fn router() -> Router<AppState> {
         .merge(account::router())
         .merge(billing::router())
         .merge(settings::router())
+        .merge(profile::router())
         .route("/weather", get(crate::weather::weather))
         .nest("/ai", crate::ai::router())
         .merge(write::router())

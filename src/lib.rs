@@ -9,6 +9,7 @@ pub mod edit;
 pub mod error;
 pub mod events;
 pub mod ical;
+pub mod limits;
 pub mod model;
 pub mod recurrence;
 pub mod secrets;
@@ -53,7 +54,7 @@ pub fn app(state: AppState) -> Router {
         .merge(api::billing::webhook_router())
         // Public: anyone with a share link may see that one event.
         .merge(share::router())
-        .route("/healthz", get(|| async { "ok" }))
+        .route("/healthz", get(healthz))
         .fallback(assets::serve)
         .layer(from_fn(auth::require_csrf_header))
         .layer(sessions)
@@ -62,6 +63,17 @@ pub fn app(state: AppState) -> Router {
         .layer(security_header(header::X_FRAME_OPTIONS, "DENY"))
         .layer(TraceLayer::new_for_http())
         .with_state(state)
+}
+
+/// Up, and able to reach its database; load balancers and uptime monitors use this.
+async fn healthz(axum::extract::State(state): axum::extract::State<AppState>) -> (axum::http::StatusCode, &'static str) {
+    match sqlx::query("SELECT 1").execute(state.store.pool()).await {
+        Ok(_) => (axum::http::StatusCode::OK, "ok"),
+        Err(e) => {
+            tracing::error!(error = %e, "health check: database unreachable");
+            (axum::http::StatusCode::SERVICE_UNAVAILABLE, "database unavailable")
+        }
+    }
 }
 
 fn security_header(name: HeaderName, value: &'static str) -> SetResponseHeaderLayer<HeaderValue> {

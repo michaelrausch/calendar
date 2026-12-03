@@ -416,7 +416,7 @@ mod tests {
 
     #[test]
     fn a_conversation_is_lent_to_one_request_at_a_time() {
-        let ai = Ai::new(&crate::config::AiConfig { api_key: "k".into(), model: "m".into() }).unwrap();
+        let ai = Ai::new(&crate::config::AiConfig { api_key: "k".into(), model: "m".into(), daily_limit: 0 }).unwrap();
         let err = |r: Result<Lease, AppError>| r.err().map(|e| e.to_string()).unwrap_or_default();
 
         let first = ai.lease("u", None).unwrap();
@@ -432,7 +432,7 @@ mod tests {
 
     #[test]
     fn a_conversation_belongs_to_its_user() {
-        let ai = Ai::new(&crate::config::AiConfig { api_key: "k".into(), model: "m".into() }).unwrap();
+        let ai = Ai::new(&crate::config::AiConfig { api_key: "k".into(), model: "m".into(), daily_limit: 0 }).unwrap();
         let id = ai.lease("alice", None).unwrap().id.clone();
         let theirs = ai.lease("bob", Some(&id)).err().map(|e| e.to_string()).unwrap_or_default();
         assert!(theirs.contains("expired"), "another user is told it doesn't exist, got {theirs:?}");

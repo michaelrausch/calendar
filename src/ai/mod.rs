@@ -47,6 +47,10 @@ pub struct Ai {
     briefing: tokio::sync::Mutex<Vec<(u64, String)>>,
     /// Assistant conversations by id.
     conversations: Mutex<HashMap<String, assistant::Entry>>,
+    /// Each request costs money, so people other than the owner are limited:
+    /// a short burst limit and a daily one.
+    burst: crate::limits::Limiter,
+    daily: Option<crate::limits::Limiter>,
 }
 
 impl Ai {
@@ -56,6 +60,10 @@ impl Ai {
             claude: Claude::new(config.api_key.clone(), config.model.clone())?,
             briefing: tokio::sync::Mutex::new(Vec::new()),
             conversations: Mutex::new(HashMap::new()),
+            burst: crate::limits::Limiter::new(12, std::time::Duration::from_secs(60)),
+            daily: (config.daily_limit > 0).then(|| {
+                crate::limits::Limiter::new(config.daily_limit as usize, std::time::Duration::from_secs(86_400))
+            }),
         })
     }
 }
@@ -70,11 +78,23 @@ pub fn router() -> Router<AppState> {
         .route("/describe", post(helpers::describe))
 }
 
+/// The AI features, if configured, counting this request against the person's limits.
 fn ai(state: &UserState) -> Result<&Ai, AppError> {
-    state
+    let ai = state
         .ai
         .as_ref()
-        .ok_or_else(|| AppError::BadRequest("set [ai] in the config to use the AI features".into()))
+        .ok_or_else(|| AppError::BadRequest("set [ai] in the config to use the AI features".into()))?;
+    if !state.is_owner {
+        if !ai.burst.allow(&state.user_id) {
+            return Err(AppError::TooManyRequests("slow down a little and try again in a minute".into()));
+        }
+        if let Some(daily) = &ai.daily
+            && !daily.allow(&state.user_id)
+        {
+            return Err(AppError::TooManyRequests("you've reached today's limit for AI features; it resets over the next 24 hours".into()));
+        }
+    }
+    Ok(ai)
 }
 
 /// Wall-clock now in the configured zone.

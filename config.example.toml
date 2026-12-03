@@ -76,6 +76,7 @@ subject = ""
 # [ai]
 # api_key_file = "/run/secrets/anthropic"   # or api_key = "sk-ant-..."
 # model = "claude-haiku-5-5"                # default; any Claude model ID
+# daily_limit = 200                         # AI requests per person per day (owner exempt); 0 for none
 
 # Optional: talk to the assistant over Signal (needs [ai]). Uses a
 # signal-cli-rest-api container in MODE=json-rpc, linked to your own number:
@@ -92,6 +93,15 @@ subject = ""
 # morning = "07:30"
 # night = "21:30"
 # remind_minutes = 15
+
+# Optional: where your terms of service and privacy policy are published. The
+# sign-in page links to them ("by signing in you agree…"). Write these yourself
+# (or have them reviewed) before opening signups; they must cover that calendar
+# passwords are stored encrypted, that AI features send text to Anthropic, and
+# that payments go through Paddle.
+# [legal]
+# terms_url = "https://example.com/terms"
+# privacy_url = "https://example.com/privacy"
 
 # Optional: charge for accounts with Paddle (Billing). Without this section nobody
 # is charged or locked out. The owner is never charged. Everyone else gets

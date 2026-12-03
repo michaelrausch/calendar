@@ -39,3 +39,18 @@ test('the trial shows the days left, and paying customers get a billing link', a
 	await page.reload();
 	await expect(page.getByRole('button', { name: 'Billing' })).toBeVisible();
 });
+
+test('deleting your account asks first, then signs you out', async ({ page }) => {
+	await page.goto('/');
+	await expect(page.getByRole('tab', { name: 'Week' })).toBeVisible();
+	await page.getByText('Account', { exact: true }).click();
+	await expect(page.getByRole('link', { name: 'Download my data' })).toHaveAttribute('href', '/api/export');
+
+	page.once('dialog', (d) => d.dismiss());
+	await page.getByRole('button', { name: 'Delete account' }).click();
+	await expect(page.getByRole('tab', { name: 'Week' })).toBeVisible(); // declined: nothing happened
+
+	page.once('dialog', (d) => d.accept());
+	await page.getByRole('button', { name: 'Delete account' }).click();
+	await expect(page.getByRole('heading', { name: 'See you soon.' })).toBeVisible();
+});

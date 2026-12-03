@@ -68,6 +68,14 @@ pub struct ShareRow {
     pub resource: String,
 }
 
+/// One of a user's public share links.
+#[derive(Debug, Clone, PartialEq, Eq, FromRow)]
+pub struct ShareLink {
+    pub token: String,
+    pub calendar: String,
+    pub resource: String,
+}
+
 /// A person's paid plan, as the payment provider last reported it.
 #[derive(Debug, Clone, PartialEq, Eq, FromRow)]
 pub struct SubscriptionRow {
@@ -359,6 +367,30 @@ impl Store {
             .execute(&self.pool)
             .await
             .context("removing the share link")?;
+        Ok(())
+    }
+
+    // ---- leaving ----
+
+    /// Every share link the user has made.
+    pub async fn shares_for(&self, user_id: &str) -> anyhow::Result<Vec<ShareLink>> {
+        sqlx::query_as(
+            "SELECT token, calendar, resource FROM shares WHERE user_id = $1 ORDER BY created_at, token",
+        )
+        .bind(user_id)
+        .fetch_all(&self.pool)
+        .await
+        .context("listing share links")
+    }
+
+    /// Delete a user and, through the foreign keys, everything of theirs:
+    /// calendar account, settings, share links and subscription record.
+    pub async fn delete_user(&self, user_id: &str) -> anyhow::Result<()> {
+        sqlx::query("DELETE FROM users WHERE id = $1")
+            .bind(user_id)
+            .execute(&self.pool)
+            .await
+            .context("deleting the user")?;
         Ok(())
     }
 

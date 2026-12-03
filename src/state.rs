@@ -38,6 +38,8 @@ pub struct Inner {
     pub connect_attempts: crate::api::account::Attempts,
     /// The AI features; `None` when `[ai]` isn't configured.
     pub ai: Option<Ai>,
+    /// Links to the terms and privacy policy, shown at sign-in.
+    pub legal: crate::config::LegalConfig,
     /// Paddle; `None` when `[billing]` isn't configured (then nobody is charged).
     pub billing: Option<Billing>,
     /// What the owner's account is created from, from the config file.
@@ -77,6 +79,7 @@ impl AppState {
             allow_private_hosts: config.security.allow_private_hosts,
             connect_attempts: Default::default(),
             ai: config.ai.as_ref().map(Ai::new).transpose()?,
+            legal: config.legal.clone(),
             billing: config.billing.as_ref().map(Billing::new).transpose()?,
             owner_seed: OwnerSeed {
                 account: config
@@ -133,6 +136,14 @@ impl AppState {
         })
     }
 
+    /// Drop what is cached in memory for a person (after they delete their account).
+    pub async fn forget(&self, user_id: &str) {
+        if let Ok(Some(account)) = self.store.account_for(user_id).await {
+            self.clients.lock().unwrap_or_else(PoisonError::into_inner).remove(&account.id);
+        }
+        self.weather.lock().unwrap_or_else(PoisonError::into_inner).remove(user_id);
+    }
+
     /// What a person may do: free, on trial, subscribed, or locked out.
     pub async fn access(&self, user: &UserRow) -> anyhow::Result<Access> {
         let Some(billing) = &self.billing else { return Ok(Access::Free) };
@@ -163,6 +174,7 @@ impl AppState {
             caldav: self.client_for(account, self.host_policy(user.is_owner))?,
             weather: self.weather_for(user_id, settings.location, settings.timezone)?,
             user_id: user_id.to_owned(),
+            is_owner: user.is_owner,
             timezone: settings.timezone,
             location: settings.location,
             shortcuts: settings.shortcuts,
@@ -247,6 +259,7 @@ impl Deref for AppState {
 pub struct UserState {
     app: AppState,
     pub user_id: String,
+    pub is_owner: bool,
     pub caldav: Arc<CalDavClient>,
     pub weather: Arc<Weather>,
     pub timezone: Tz,

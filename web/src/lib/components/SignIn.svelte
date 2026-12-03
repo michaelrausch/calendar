@@ -1,4 +1,6 @@
 <script lang="ts">
+	import { api } from '#lib/api.ts';
+
 	interface Props {
 		/** "Good morning" etc. */
 		greeting: string;
@@ -14,6 +16,9 @@
 		new Intl.DateTimeFormat(undefined, { weekday: 'long', day: 'numeric', month: 'long' }).format(now)
 	);
 	let going = $state(false);
+
+	let info = $state<{ signups: boolean; terms_url: string | null; privacy_url: string | null } | null>(null);
+	api.authInfo().then((i) => (info = i), () => {});
 </script>
 
 <main class="signin">
@@ -34,7 +39,18 @@
 			>
 			{going ? 'Opening sign-in…' : farewell ? 'Sign in again' : 'Sign in'}
 		</a>
-		<p class="fine">Secure single sign-on with OpenID Connect.</p>
+		{#if info?.signups && !farewell}
+			<a class="alt" href="/auth/login?signup=1">New here? Create an account</a>
+		{/if}
+		<p class="fine">
+			Secure single sign-on.
+			{#if info?.terms_url || info?.privacy_url}
+				By signing in you agree to the
+				{#if info.terms_url}<a href={info.terms_url} target="_blank" rel="noopener">terms</a>{/if}
+				{#if info.terms_url && info.privacy_url}and{/if}
+				{#if info.privacy_url}<a href={info.privacy_url} target="_blank" rel="noopener">privacy policy</a>{/if}.
+			{/if}
+		</p>
 	</section>
 </main>
 
@@ -155,5 +171,13 @@
 		.card {
 			animation: none;
 		}
+	}
+	.alt {
+		margin-top: 0.7rem;
+		font-size: 0.85rem;
+		color: var(--muted);
+	}
+	.fine a {
+		color: inherit;
 	}
 </style>

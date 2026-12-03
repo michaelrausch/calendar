@@ -145,6 +145,16 @@ impl Paddle {
             .context("Paddle returned no checkout URL; set a default payment link in Paddle (Checkout settings)")
     }
 
+    /// End a subscription now (the person deleted their account).
+    pub async fn cancel_subscription(&self, subscription_id: &str) -> anyhow::Result<()> {
+        self.call(
+            &format!("subscriptions/{subscription_id}/cancel"),
+            json!({ "effective_from": "immediately" }),
+        )
+        .await
+        .map(drop)
+    }
+
     /// A temporary link to Paddle's customer portal.
     pub async fn portal_url(&self, customer_id: &str, subscription_id: &str) -> anyhow::Result<String> {
         let reply = self

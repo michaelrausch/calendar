@@ -298,6 +298,20 @@
 		save(KEYS.showTasks, showTasks);
 	}
 
+	async function deleteAccount() {
+		const sure = confirm(
+			'Delete your account?\n\nThis removes your settings, share links and subscription here. Your events and tasks stay on your calendar server. This can’t be undone.'
+		);
+		if (!sure) return;
+		try {
+			await api.deleteAccountData();
+			signedOut = true;
+			me = null;
+		} catch (e) {
+			toast(describe(e, 'Could not delete your account'));
+		}
+	}
+
 	async function logout() {
 		const out = await api.logout().catch(() => null);
 		// Auth0 keeps its own session, which would sign you straight back in; it sends us back here afterwards.
@@ -504,6 +518,13 @@
 			{#if me}
 				<div class="user">
 					<span class="avatar" title={me.email ?? ''}>{initials}</span>
+					<details class="acct">
+						<summary class="link">Account</summary>
+						<div class="acct-menu">
+							<a class="link" href="/api/export" download="calendar-data.json">Download my data</a>
+							<button type="button" class="link" onclick={deleteAccount}>Delete account</button>
+						</div>
+					</details>
 					<button type="button" class="link" onclick={logout}>Sign out</button>
 				</div>
 			{/if}
@@ -824,6 +845,32 @@
 		font-weight: 600;
 		color: white;
 		background: linear-gradient(135deg, var(--accent), #e5484d);
+	}
+	.acct {
+		position: relative;
+	}
+	.acct summary {
+		list-style: none;
+		cursor: pointer;
+	}
+	.acct summary::-webkit-details-marker {
+		display: none;
+	}
+	.acct-menu {
+		position: absolute;
+		right: 0;
+		top: calc(100% + 0.4rem);
+		z-index: 30;
+		display: flex;
+		flex-direction: column;
+		align-items: flex-start;
+		gap: 0.6rem;
+		min-width: 10rem;
+		padding: 0.75rem 0.9rem;
+		border-radius: 12px;
+		background: var(--surface);
+		border: 1px solid color-mix(in oklab, var(--text) 12%, transparent);
+		box-shadow: var(--shadow);
 	}
 	.billing.warn {
 		color: var(--danger);

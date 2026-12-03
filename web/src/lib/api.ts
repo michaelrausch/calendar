@@ -129,6 +129,11 @@ export const api = {
 	/** A link to Paddle's page for changing cards, viewing invoices and cancelling. */
 	billingPortal: () => request<{ url: string }>('/api/billing/portal', { method: 'POST' }),
 
+	/** Delete the account (and end any subscription). Your calendar server's data is not touched. */
+	deleteAccountData: () => request<void>('/api/profile', { method: 'DELETE' }),
+	/** What the sign-in page needs; works signed out. */
+	authInfo: () => request<{ signups: boolean; terms_url: string | null; privacy_url: string | null }>('/auth/info'),
+
 	/** Ends the session. `redirect` is where to go next to end the identity provider's session too. */
 	logout: () => request<{ redirect: string | null }>('/auth/logout', { method: 'POST' }),
 
