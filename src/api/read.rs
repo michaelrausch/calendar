@@ -42,6 +42,8 @@ struct Me {
     ai: bool,
     /// Whether they have a calendar account; without one everything else is a 409.
     connected: bool,
+    /// Whether they've been through the first-run questions (saved settings).
+    onboarded: bool,
 }
 
 // Takes the app state, not the user's: it has to work before an account is connected.
@@ -49,6 +51,8 @@ async fn me(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
 ) -> Result<Json<Me>, AppError> {
+    let saved = state.store.settings(&user.id).await?;
+    let onboarded = saved.is_some();
     let settings = state.settings_for(&user.id).await?;
     Ok(Json(Me {
         name: user.name,
@@ -58,6 +62,7 @@ async fn me(
         shortcuts: settings.shortcuts,
         ai: state.ai.is_some(),
         connected: state.store.account_for(&user.id).await?.is_some(),
+        onboarded,
     }))
 }
 

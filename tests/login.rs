@@ -29,7 +29,7 @@ async fn allowed_user_logs_in_and_reaches_the_api() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         me,
-        json!({ "name": "Test User", "email": "test@example.com", "timezone": "Pacific/Auckland", "location": null, "shortcuts": [], "ai": false, "connected": true })
+        json!({ "name": "Test User", "email": "test@example.com", "timezone": "Pacific/Auckland", "location": null, "shortcuts": [], "ai": false, "connected": true, "onboarded": true })
     );
 
     // Logging out ends the session (and, with a plain OIDC provider, has nowhere further to send you).

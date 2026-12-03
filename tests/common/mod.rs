@@ -182,6 +182,8 @@ pub struct Extra<'a> {
     pub top: &'a str,
     pub oidc: &'a str,
     pub security: &'a str,
+    /// A whole `[billing]` section, or nothing.
+    pub billing: &'a str,
 }
 
 /// The test configuration as TOML.
@@ -193,7 +195,7 @@ pub fn config_toml(
     password: &str,
     extra: &Extra,
 ) -> String {
-    let Extra { top, oidc, security } = extra;
+    let Extra { top, oidc, security, billing } = extra;
     format!(
         r#"
         public_url = "http://localhost:8080/"
@@ -215,6 +217,7 @@ pub fn config_toml(
         {oidc}
         [owner]
         subject = "{ALLOWED_SUB}"
+        {billing}
         "#
     )
 }
@@ -228,6 +231,12 @@ pub async fn state_with(oidc_issuer: &str, radicale_url: &str, top: &str, oidc: 
 /// The app with `security` added inside `[security]` (e.g. `allow_private_hosts = true`).
 pub async fn state_with_security(oidc_issuer: &str, radicale_url: &str, security: &str) -> AppState {
     let toml = config_toml(":memory:", oidc_issuer, radicale_url, "me", "pw", &Extra { security, ..Extra::default() });
+    AppState::new(&Config::from_parts(&toml, []).unwrap()).await.unwrap()
+}
+
+/// The app with any extra configuration (see [`Extra`]).
+pub async fn state_with_extra(oidc_issuer: &str, radicale_url: &str, extra: &Extra<'_>) -> AppState {
+    let toml = config_toml(":memory:", oidc_issuer, radicale_url, "me", "pw", extra);
     AppState::new(&Config::from_parts(&toml, []).unwrap()).await.unwrap()
 }
 

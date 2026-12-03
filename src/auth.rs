@@ -326,7 +326,9 @@ pub async fn require_user(
 /// which a cross-site form or navigation cannot set (and a cross-site fetch
 /// cannot set without a CORS preflight, which we never approve).
 pub async fn require_csrf_header(req: Request, next: Next) -> Result<Response, AppError> {
-    let safe = matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS);
+    // Webhooks come from servers, not browsers; they carry a signature instead.
+    let safe = matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS)
+        || req.uri().path().starts_with("/webhooks/");
     if !safe && !req.headers().contains_key("x-requested-with") {
         return Err(AppError::Forbidden("missing X-Requested-With header"));
     }

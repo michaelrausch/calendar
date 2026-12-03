@@ -2,6 +2,7 @@ pub mod ai;
 pub mod api;
 mod assets;
 pub mod auth;
+pub mod billing;
 pub mod caldav;
 pub mod config;
 pub mod edit;
@@ -48,6 +49,8 @@ pub fn app(state: AppState) -> Router {
     Router::new()
         .nest("/api", api)
         .merge(auth::router())
+        // Public: Paddle's notifications, checked by signature rather than session.
+        .merge(api::billing::webhook_router())
         // Public: anyone with a share link may see that one event.
         .merge(share::router())
         .route("/healthz", get(|| async { "ok" }))

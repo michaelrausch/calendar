@@ -35,6 +35,8 @@ pub struct UserRow {
     pub email: Option<String>,
     pub name: Option<String>,
     pub is_owner: bool,
+    /// Unix seconds.
+    pub created_at: i64,
 }
 
 /// A CalDAV server login belonging to a user. Not `Debug`: it holds the
@@ -64,6 +66,20 @@ pub struct ShareRow {
     pub user_id: String,
     pub calendar: String,
     pub resource: String,
+}
+
+/// A person's paid plan, as the payment provider last reported it.
+#[derive(Debug, Clone, PartialEq, Eq, FromRow)]
+pub struct SubscriptionRow {
+    pub user_id: String,
+    pub customer_id: String,
+    pub subscription_id: String,
+    /// `active`, `trialing`, `past_due`, `paused` or `canceled`.
+    pub status: String,
+    /// Unix seconds when a scheduled cancellation or pause takes effect.
+    pub ends_at: Option<i64>,
+    /// Unix microseconds the provider says this was true at.
+    pub occurred_at: i64,
 }
 
 /// What a person can set for themselves.
@@ -164,7 +180,7 @@ impl Store {
                email = COALESCE(excluded.email, users.email), \
                name = COALESCE(excluded.name, users.name), \
                is_owner = CASE WHEN excluded.is_owner = 1 THEN 1 ELSE users.is_owner END \
-             RETURNING id, sub, email, name, is_owner",
+             RETURNING id, sub, email, name, is_owner, created_at",
         )
             .bind(uuid::Uuid::new_v4().to_string())
             .bind(sub)
@@ -178,7 +194,7 @@ impl Store {
     }
 
     pub async fn user_by_sub(&self, sub: &str) -> anyhow::Result<Option<UserRow>> {
-        sqlx::query_as("SELECT id, sub, email, name, is_owner FROM users WHERE sub = $1")
+        sqlx::query_as("SELECT id, sub, email, name, is_owner, created_at FROM users WHERE sub = $1")
             .bind(sub)
             .fetch_optional(&self.pool)
             .await
@@ -186,7 +202,7 @@ impl Store {
     }
 
     pub async fn user_by_id(&self, id: &str) -> anyhow::Result<Option<UserRow>> {
-        sqlx::query_as("SELECT id, sub, email, name, is_owner FROM users WHERE id = $1")
+        sqlx::query_as("SELECT id, sub, email, name, is_owner, created_at FROM users WHERE id = $1")
             .bind(id)
             .fetch_optional(&self.pool)
             .await
@@ -196,7 +212,7 @@ impl Store {
     /// The instance owner (the earliest user marked as one).
     pub async fn owner(&self) -> anyhow::Result<Option<UserRow>> {
         sqlx::query_as(
-            "SELECT id, sub, email, name, is_owner FROM users \
+            "SELECT id, sub, email, name, is_owner, created_at FROM users \
              WHERE is_owner = 1 ORDER BY created_at, id LIMIT 1",
         )
         .fetch_optional(&self.pool)
@@ -344,6 +360,55 @@ impl Store {
             .await
             .context("removing the share link")?;
         Ok(())
+    }
+
+    // ---- billing ----
+
+    /// The user's subscription as last reported by the payment provider.
+    pub async fn subscription(&self, user_id: &str) -> anyhow::Result<Option<SubscriptionRow>> {
+        sqlx::query_as(
+            "SELECT user_id, customer_id, subscription_id, status, ends_at, occurred_at \
+             FROM subscriptions WHERE user_id = $1",
+        )
+        .bind(user_id)
+        .fetch_optional(&self.pool)
+        .await
+        .context("loading the subscription")
+    }
+
+    /// Whoever the payment provider's customer is, if we've seen them before.
+    pub async fn user_for_customer(&self, customer_id: &str) -> anyhow::Result<Option<String>> {
+        let row: Option<(String,)> =
+            sqlx::query_as("SELECT user_id FROM subscriptions WHERE customer_id = $1 LIMIT 1")
+                .bind(customer_id)
+                .fetch_optional(&self.pool)
+                .await
+                .context("looking up a customer")?;
+        Ok(row.map(|r| r.0))
+    }
+
+    /// Record what the provider says about a user's subscription. An event
+    /// older than the one already stored is ignored (they can arrive out of
+    /// order); replaying the same one changes nothing. Returns whether it was applied.
+    pub async fn save_subscription(&self, s: &SubscriptionRow) -> anyhow::Result<bool> {
+        let done = sqlx::query(
+            "INSERT INTO subscriptions (user_id, customer_id, subscription_id, status, ends_at, occurred_at) \
+             VALUES ($1, $2, $3, $4, $5, $6) \
+             ON CONFLICT (user_id) DO UPDATE SET \
+               customer_id = excluded.customer_id, subscription_id = excluded.subscription_id, \
+               status = excluded.status, ends_at = excluded.ends_at, occurred_at = excluded.occurred_at \
+             WHERE excluded.occurred_at >= subscriptions.occurred_at",
+        )
+        .bind(&s.user_id)
+        .bind(&s.customer_id)
+        .bind(&s.subscription_id)
+        .bind(&s.status)
+        .bind(s.ends_at)
+        .bind(s.occurred_at)
+        .execute(&self.pool)
+        .await
+        .context("saving the subscription")?;
+        Ok(done.rows_affected() > 0)
     }
 
     // ---- settings ----

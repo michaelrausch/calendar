@@ -65,6 +65,33 @@ Users, their calendar accounts, settings and login sessions are kept in a SQLite
 - With `signups = true`, anyone who signs in with a verified email gets a `users` row automatically. They have no calendar account until they connect one (not built yet), so for now they can sign in but see nothing.
 - Otherwise, to let someone else in, insert a `users` row with their identity-provider subject and a `caldav_accounts` row (`user_id`, `url`, `username`, `password`). Each person sees only their own account.
 
+## Charging for it (optional)
+
+To run it as a paid service, add a `[billing]` section (see `config.example.toml`)
+and set up [Paddle](https://www.paddle.com/) as described there. Paddle is the
+merchant of record, so it takes payments, handles VAT and runs the customer
+portal. The app only does three things with it:
+
+- **Subscribe**: the app asks Paddle for a transaction for your price, tagged
+  with the person's id, and sends them to its checkout link, which is your own
+  page (Paddle's *default payment link*); Paddle.js opens the payment form there.
+- **Webhooks**: `POST /webhooks/paddle` receives Paddle's `subscription.*` events,
+  checks the `Paddle-Signature` (HMAC-SHA256 over `timestamp:body`), and stores
+  the subscription's status. Duplicates and out-of-order deliveries are harmless.
+  Add the destination in Paddle and use its secret as `webhook_secret`.
+- **Billing**: a button in the app opens Paddle's portal for changing cards,
+  invoices and cancelling.
+
+Everyone gets `trial_days` (default 14) free from sign-up. After that, calendar
+requests answer `402 Payment Required` and the app shows a subscribe screen;
+nothing is deleted, and signing out, disconnecting and paying still work.
+`active`, `trialing` and `past_due` subscriptions keep access (Paddle retries a
+failed card; the app shows an "Update payment" button), `paused` and `canceled`
+do not. The owner is never charged, and without `[billing]` nobody is.
+
+New accounts are also asked for their time zone (and, optionally, where they
+are) before the calendar first opens.
+
 ## Running from source
 
 1. Follow steps 1 and 2 above.
@@ -141,6 +168,11 @@ Add an `[ai]` section to the config with a Claude API key (see `config.example.t
 | GET | `/api/account` | `{connected, url?, username?}`: the user's calendar server (never the password) |
 | PUT | `/api/account` | Connect a CalDAV server: `{url, username, password}`. `url` may be a bare domain (`/.well-known/caldav` is tried). Tests the login by listing calendars and saves it only if that works; replaces any earlier account. Returns `{url, username, calendars: [name]}`. Limited to 10 attempts per 10 minutes. |
 | DELETE | `/api/account` | Disconnect it |
+| PUT | `/api/settings` | `{timezone, location?}`: the first-run questions (an IANA zone; `location` is `{latitude, longitude}`) |
+| GET | `/api/billing` | `{enabled, access, until, status, client_token, sandbox}`; `access` is `free`, `trial`, `subscribed` or `locked` |
+| POST | `/api/billing/checkout` | `{url}` that opens Paddle's payment form |
+| POST | `/api/billing/portal` | `{url}` of Paddle's customer portal (needs a subscription) |
+| POST | `/webhooks/paddle` | Paddle's notifications. Public: authenticated by `Paddle-Signature`, not by session |
 | GET | `/api/calendars` | `[{id, name, color, description, components: ["event"\|"todo"], ctag}]` |
 | GET | `/api/events?start=&end=[&calendars=a,b]` | Occurrences with repeating events expanded, in the configured zone. Range up to 400 days. |
 | GET | `/api/todos?[calendars=a,b][&status=open\|all]` | Tasks, sorted by due date, then priority, then title |

@@ -12,6 +12,7 @@ use url::Url;
 use crate::{
     ai::Ai,
     auth::{Oidc, User},
+    billing::{Access, Billing, access_for},
     caldav::{CalDavClient, HostPolicy},
     config::{Config, Location, Shortcut},
     error::AppError,
@@ -37,6 +38,8 @@ pub struct Inner {
     pub connect_attempts: crate::api::account::Attempts,
     /// The AI features; `None` when `[ai]` isn't configured.
     pub ai: Option<Ai>,
+    /// Paddle; `None` when `[billing]` isn't configured (then nobody is charged).
+    pub billing: Option<Billing>,
     /// What the owner's account is created from, from the config file.
     owner_seed: OwnerSeed,
     /// CalDAV clients by account id, so each keeps its discovered calendar home.
@@ -74,6 +77,7 @@ impl AppState {
             allow_private_hosts: config.security.allow_private_hosts,
             connect_attempts: Default::default(),
             ai: config.ai.as_ref().map(Ai::new).transpose()?,
+            billing: config.billing.as_ref().map(Billing::new).transpose()?,
             owner_seed: OwnerSeed {
                 account: config
                     .radicale
@@ -129,19 +133,31 @@ impl AppState {
         })
     }
 
+    /// What a person may do: free, on trial, subscribed, or locked out.
+    pub async fn access(&self, user: &UserRow) -> anyhow::Result<Access> {
+        let Some(billing) = &self.billing else { return Ok(Access::Free) };
+        let subscription = self.store.subscription(&user.id).await?;
+        Ok(access_for(Some(&billing.config), user, subscription.as_ref(), chrono::Utc::now().timestamp()))
+    }
+
     /// Everything needed to act for one person. Fails with
-    /// [`AppError::NotConnected`] if they have no calendar account yet.
+    /// [`AppError::PaymentRequired`] when their trial is over and they haven't
+    /// subscribed, and [`AppError::NotConnected`] if they have no calendar
+    /// account yet.
     pub async fn user_state(&self, user_id: &str) -> Result<UserState, AppError> {
-        let account = self
-            .store
-            .account_for(user_id)
-            .await?
-            .ok_or_else(|| AppError::NotConnected("no calendar account is connected yet".into()))?;
         let user = self
             .store
             .user_by_id(user_id)
             .await?
             .ok_or(AppError::Unauthorized)?;
+        if !self.access(&user).await?.allowed() {
+            return Err(AppError::PaymentRequired("your free trial has ended; subscribe to keep using the calendar"));
+        }
+        let account = self
+            .store
+            .account_for(user_id)
+            .await?
+            .ok_or_else(|| AppError::NotConnected("no calendar account is connected yet".into()))?;
         let settings = self.settings_for(user_id).await?;
         Ok(UserState {
             caldav: self.client_for(account, self.host_policy(user.is_owner))?,

@@ -93,6 +93,27 @@ subject = ""
 # night = "21:30"
 # remind_minutes = 15
 
+# Optional: charge for accounts with Paddle (Billing). Without this section nobody
+# is charged or locked out. The owner is never charged. Everyone else gets
+# `trial_days` free from sign-up, then needs a subscription (past_due still counts:
+# Paddle retries the card). Set up in Paddle first:
+#   - a product with a recurring price: its id (pri_...) is `price_id`
+#   - Developer tools > Authentication: an API key, and a client-side token
+#   - Checkout > Checkout settings: set the default payment link to your
+#     `public_url` (it must be an approved domain). It opens the payment form.
+#   - Developer tools > Notifications: a destination `<public_url>/webhooks/paddle`
+#     for subscription.created and subscription.updated (and its other
+#     subscription.* events); its secret key is `webhook_secret`
+#   - Checkout > Customer portal is on by default; the app links to it
+# Try it all in Paddle's sandbox first (`environment = "sandbox"`).
+# [billing]
+# api_key_file = "/run/secrets/paddle_api_key"        # or api_key = "pdl_..."
+# webhook_secret_file = "/run/secrets/paddle_webhook" # or webhook_secret = "pdl_ntfset_..."
+# price_id = "pri_01..."
+# client_token = "live_..."                           # "test_..." in the sandbox
+# environment = "live"                                # or "sandbox"
+# trial_days = 14
+
 # Optional: quick links on the Today view, in order; keys 1–9 open them there.
 # color (#rrggbb) is optional.
 # [[shortcut]]

@@ -5,7 +5,9 @@
 //! - `/ai`: the optional AI features ([`crate::ai`])
 
 pub(crate) mod account;
+pub(crate) mod billing;
 pub(crate) mod read;
+pub(crate) mod settings;
 pub(crate) mod write;
 
 use axum::{Router, routing::get};
@@ -16,6 +18,8 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .merge(read::router())
         .merge(account::router())
+        .merge(billing::router())
+        .merge(settings::router())
         .route("/weather", get(crate::weather::weather))
         .nest("/ai", crate::ai::router())
         .merge(write::router())

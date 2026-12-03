@@ -38,7 +38,30 @@ pub struct Config {
     pub ai: Option<AiConfig>,
     /// The Signal bot (needs `ai`); off without it.
     pub signal: Option<SignalConfig>,
+    /// Paddle, for charging people. Without it nobody is charged or locked out.
+    pub billing: Option<BillingConfig>,
 }
+
+/// Paddle Billing. Not `Debug`: it holds secrets.
+#[derive(Clone)]
+pub struct BillingConfig {
+    /// A server-side API key (Paddle > Developer tools > Authentication).
+    pub api_key: String,
+    /// The notification destination's secret key, for checking webhooks.
+    pub webhook_secret: String,
+    /// The price (`pri_...`) people subscribe to.
+    pub price_id: String,
+    /// The client-side token (`live_...`/`test_...`) the checkout page uses.
+    pub client_token: String,
+    /// Use Paddle's sandbox instead of the live service.
+    pub sandbox: bool,
+    /// Days of free use from sign-up, before a subscription is needed.
+    pub trial_days: u32,
+    /// Paddle's API, `https://api.paddle.com/` (or the sandbox) unless overridden (tests).
+    pub api_url: Url,
+}
+
+pub const DEFAULT_TRIAL_DAYS: u32 = 14;
 
 /// A signal-cli-rest-api linked to the user's own number.
 pub struct SignalConfig {
@@ -146,6 +169,22 @@ struct RawConfig {
     shortcut: Vec<RawShortcut>,
     ai: Option<RawAi>,
     signal: Option<RawSignal>,
+    billing: Option<RawBilling>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawBilling {
+    api_key: Option<String>,
+    api_key_file: Option<String>,
+    webhook_secret: Option<String>,
+    webhook_secret_file: Option<String>,
+    price_id: String,
+    client_token: String,
+    /// `live` (default) or `sandbox`.
+    environment: Option<String>,
+    trial_days: Option<Number>,
+    api_url: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -483,9 +522,52 @@ impl RawConfig {
             None => None,
         };
 
+        let billing = match self.billing {
+            Some(b) => {
+                let sandbox = match b.environment.as_deref().map(str::trim) {
+                    None | Some("") | Some("live") => false,
+                    Some("sandbox") => true,
+                    Some(other) => bail!("billing.environment must be \"live\" or \"sandbox\", not {other:?}"),
+                };
+                let price_id = b.price_id.trim().to_owned();
+                if !price_id.starts_with("pri_") {
+                    bail!("billing.price_id should look like pri_01abc…");
+                }
+                let default_url = if sandbox { "https://sandbox-api.paddle.com/" } else { "https://api.paddle.com/" };
+                let mut api_url = Url::parse(b.api_url.as_deref().filter(|u| !u.is_empty()).unwrap_or(default_url))
+                    .ok()
+                    .filter(|u| matches!(u.scheme(), "http" | "https"))
+                    .context("billing.api_url must be an http(s) URL")?;
+                if !api_url.path().ends_with('/') {
+                    api_url.set_path(&format!("{}/", api_url.path()));
+                }
+                let trial_days = match &b.trial_days {
+                    None => DEFAULT_TRIAL_DAYS,
+                    Some(n) => {
+                        let d = n.get("billing.trial_days", 3650.0)?;
+                        if d < 0.0 || d.fract() != 0.0 {
+                            bail!("billing.trial_days must be a whole number of days");
+                        }
+                        d as u32
+                    }
+                };
+                Some(BillingConfig {
+                    api_key: secret(b.api_key, b.api_key_file, "billing.api_key")?,
+                    webhook_secret: secret(b.webhook_secret, b.webhook_secret_file, "billing.webhook_secret")?,
+                    price_id,
+                    client_token: b.client_token.trim().to_owned(),
+                    sandbox,
+                    trial_days,
+                    api_url,
+                })
+            }
+            None => None,
+        };
+
         Ok(Config {
             ai,
             signal,
+            billing,
             location,
             shortcuts,
             listen,
@@ -567,6 +649,37 @@ mod tests {
         [owner]
         subject = "sub-1"
     "#;
+
+    #[test]
+    fn billing_is_optional_and_checked() {
+        assert!(Config::from_parts(BASE, []).unwrap().billing.is_none());
+
+        let with = |extra: &str| format!("{BASE}\n[billing]\n{extra}");
+        let ok = r#"api_key = "k"
+            webhook_secret = "w"
+            price_id = "pri_01x"
+            client_token = "live_t""#;
+        let c = Config::from_parts(&with(ok), []).unwrap().billing.unwrap();
+        assert!(!c.sandbox);
+        assert_eq!(c.trial_days, DEFAULT_TRIAL_DAYS);
+        assert_eq!(c.api_url.as_str(), "https://api.paddle.com/");
+
+        let sandbox = Config::from_parts(&with(&format!("{ok}\nenvironment = \"sandbox\"\ntrial_days = 0")), [])
+            .unwrap()
+            .billing
+            .unwrap();
+        assert_eq!(sandbox.api_url.as_str(), "https://sandbox-api.paddle.com/");
+        assert_eq!(sandbox.trial_days, 0);
+
+        for bad in [
+            format!("{ok}\nenvironment = \"staging\""),
+            format!("{ok}\ntrial_days = -1"),
+            ok.replace("pri_01x", "prod_01x"),
+            ok.replace("webhook_secret = \"w\"", ""),
+        ] {
+            assert!(Config::from_parts(&with(&bad), []).is_err(), "{bad}");
+        }
+    }
 
     #[test]
     fn parses_and_normalises() {
