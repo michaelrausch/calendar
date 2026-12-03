@@ -83,6 +83,8 @@ const MAX_BODY: usize = 16 * 1024 * 1024;
 
 pub struct CalDavClient {
     http: reqwest::Client,
+    /// Like `http` but returns redirects instead of following them (see [`Self::well_known`]).
+    probe: reqwest::Client,
     policy: HostPolicy,
     base: Url,
     username: String,
@@ -119,12 +121,15 @@ impl CalDavClient {
         policy: HostPolicy,
     ) -> Result<Self, Error> {
         hosts::check_url(&base, policy)?;
-        let http = hosts::client_builder(policy)
-            .user_agent(concat!("calendar-webui/", env!("CARGO_PKG_VERSION")))
-            .timeout(std::time::Duration::from_secs(30))
-            .build()?;
+        let build = |follow| {
+            hosts::client_builder(policy, follow)
+                .user_agent(concat!("calendar-webui/", env!("CARGO_PKG_VERSION")))
+                .timeout(std::time::Duration::from_secs(30))
+                .build()
+        };
         Ok(Self {
-            http,
+            http: build(true)?,
+            probe: build(false)?,
             policy,
             base,
             username,
@@ -169,6 +174,33 @@ impl CalDavClient {
         };
         tracing::info!(%home, "discovered calendar home");
         Ok(home)
+    }
+
+    /// Where the server says its CalDAV service is, from `/.well-known/caldav`
+    /// (RFC 6764): Nextcloud, Fastmail and others answer with a redirect, for
+    /// example to `/remote.php/dav/`. `None` if it doesn't, or points somewhere
+    /// we may not go. Redirects are followed by hand because PROPFIND must stay
+    /// PROPFIND.
+    pub async fn well_known(&self) -> Option<Url> {
+        let url = self.base.join("/.well-known/caldav").ok()?;
+        let resp = self
+            .probe
+            .request(Method::from_bytes(PROPFIND).expect("valid method"), url.clone())
+            .basic_auth(&self.username, Some(&self.password))
+            .header("Depth", "0")
+            .header(header::CONTENT_TYPE, "application/xml; charset=utf-8")
+            .body(PRINCIPAL_BODY)
+            .send()
+            .await
+            .ok()?;
+        if resp.status().is_redirection() {
+            let location = resp.headers().get(header::LOCATION)?.to_str().ok()?;
+            self.resolve(location).ok()
+        } else if resp.status() == StatusCode::MULTI_STATUS {
+            Some(url)
+        } else {
+            None
+        }
     }
 
     pub async fn list_calendars(&self) -> Result<Vec<Calendar>, Error> {

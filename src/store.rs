@@ -211,6 +211,55 @@ impl Store {
         row.map(|r| self.unseal(r)).transpose()
     }
 
+    /// Make `url`/`username`/`password` the user's only calendar account,
+    /// replacing any they had (all in one transaction).
+    pub async fn replace_account(
+        &self,
+        user_id: &str,
+        url: &str,
+        username: &str,
+        password: &str,
+    ) -> anyhow::Result<AccountRow> {
+        let id = uuid::Uuid::new_v4().to_string();
+        let mut tx = self.pool.begin().await.context("saving the calendar account")?;
+        sqlx::query("DELETE FROM caldav_accounts WHERE user_id = $1")
+            .bind(user_id)
+            .execute(&mut *tx)
+            .await
+            .context("removing the old calendar account")?;
+        sqlx::query(
+            "INSERT INTO caldav_accounts (id, user_id, url, username, password, created_at) \
+             VALUES ($1, $2, $3, $4, $5, $6)",
+        )
+        .bind(&id)
+        .bind(user_id)
+        .bind(url)
+        .bind(username)
+        .bind(self.secrets.seal(password, &id))
+        .bind(Utc::now().timestamp())
+        .execute(&mut *tx)
+        .await
+        .context("saving the calendar account")?;
+        tx.commit().await.context("saving the calendar account")?;
+        Ok(AccountRow {
+            id,
+            user_id: user_id.to_owned(),
+            url: url.to_owned(),
+            username: username.to_owned(),
+            password: password.to_owned(),
+        })
+    }
+
+    /// Disconnect the user's calendar account(s). Returns whether there was one.
+    pub async fn delete_accounts(&self, user_id: &str) -> anyhow::Result<bool> {
+        let done = sqlx::query("DELETE FROM caldav_accounts WHERE user_id = $1")
+            .bind(user_id)
+            .execute(&self.pool)
+            .await
+            .context("removing the calendar account")?;
+        Ok(done.rows_affected() > 0)
+    }
+
     pub async fn add_account(
         &self,
         user_id: &str,
@@ -389,6 +438,28 @@ mod tests {
         let wrong = Store::open(path, SecretBox::from_bytes([1; 32])).await.unwrap();
         assert!(wrong.account_for(&u.id).await.is_err());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn replacing_and_deleting_accounts() {
+        let s = store().await;
+        let u = s.upsert_user("a", None, None, false).await.unwrap();
+        let first = s.replace_account(&u.id, "http://one/", "ann", "p1").await.unwrap();
+        let second = s.replace_account(&u.id, "http://two/", "ann", "p2").await.unwrap();
+        assert_ne!(first.id, second.id);
+
+        let (n,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM caldav_accounts WHERE user_id = $1")
+            .bind(&u.id)
+            .fetch_one(s.pool())
+            .await
+            .unwrap();
+        assert_eq!(n, 1, "only the new account is kept");
+        let now = s.account_for(&u.id).await.unwrap().unwrap();
+        assert_eq!((now.url.as_str(), now.password.as_str()), ("http://two/", "p2"));
+
+        assert!(s.delete_accounts(&u.id).await.unwrap());
+        assert!(!s.delete_accounts(&u.id).await.unwrap(), "nothing left to delete");
+        assert!(s.account_for(&u.id).await.unwrap().is_none());
     }
 
     #[tokio::test]

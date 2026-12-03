@@ -144,17 +144,23 @@ impl Resolve for PublicResolver {
     }
 }
 
-/// A `reqwest` client builder that enforces `policy` on connections and redirects.
-pub fn client_builder(policy: HostPolicy) -> reqwest::ClientBuilder {
-    let builder = reqwest::Client::builder().redirect(redirect::Policy::custom(move |attempt| {
-        if attempt.previous().len() >= MAX_REDIRECTS {
-            attempt.error("too many redirects")
-        } else if let Err(e) = check_url(attempt.url(), policy) {
-            attempt.error(e.to_string())
-        } else {
-            attempt.follow()
-        }
-    }));
+/// A `reqwest` client builder that enforces `policy` on connections and
+/// redirects. With `follow_redirects` off, redirects are returned as they are.
+pub fn client_builder(policy: HostPolicy, follow_redirects: bool) -> reqwest::ClientBuilder {
+    let redirects = if follow_redirects {
+        redirect::Policy::custom(move |attempt| {
+            if attempt.previous().len() >= MAX_REDIRECTS {
+                attempt.error("too many redirects")
+            } else if let Err(e) = check_url(attempt.url(), policy) {
+                attempt.error(e.to_string())
+            } else {
+                attempt.follow()
+            }
+        })
+    } else {
+        redirect::Policy::none()
+    };
+    let builder = reqwest::Client::builder().redirect(redirects);
     match policy {
         HostPolicy::Any => builder,
         HostPolicy::PublicOnly => builder.dns_resolver(Arc::new(PublicResolver)),
@@ -276,7 +282,7 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://localhost:{}/", listener.local_addr().unwrap().port());
 
-        let guarded = client_builder(HostPolicy::PublicOnly).build().unwrap();
+        let guarded = client_builder(HostPolicy::PublicOnly, true).build().unwrap();
         let err = guarded.get(&url).send().await.unwrap_err();
         assert!(err.is_connect(), "{err:?}");
         assert!(
@@ -284,7 +290,7 @@ mod tests {
             "nothing may have connected"
         );
 
-        let open = client_builder(HostPolicy::Any).build().unwrap();
+        let open = client_builder(HostPolicy::Any, true).build().unwrap();
         let (_, accepted) = tokio::join!(
             async {
                 // It connects, then waits for a reply that never comes.

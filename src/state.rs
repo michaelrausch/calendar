@@ -33,16 +33,21 @@ pub struct Inner {
     pub secure_cookies: bool,
     /// Whether people other than the owner may connect private-network servers.
     allow_private_hosts: bool,
+    /// Recent attempts to connect a calendar server, for rate limiting.
+    pub connect_attempts: crate::api::account::Attempts,
     /// The AI features; `None` when `[ai]` isn't configured.
     pub ai: Option<Ai>,
     /// What the owner's account is created from, from the config file.
     owner_seed: OwnerSeed,
     /// CalDAV clients by account id, so each keeps its discovered calendar home.
     /// An entry is replaced when its account row changes.
-    clients: Mutex<HashMap<String, (AccountRow, HostPolicy, Arc<CalDavClient>)>>,
+    clients: Mutex<HashMap<String, CachedClient>>,
     /// Forecast sources by user id, so each keeps its cache.
     weather: Mutex<HashMap<String, CachedWeather>>,
 }
+
+/// A CalDAV client with the account row and policy it was made from.
+type CachedClient = (AccountRow, HostPolicy, Arc<CalDavClient>);
 
 /// A forecast source with the location and zone it was made for.
 type CachedWeather = (Option<Location>, Tz, Arc<Weather>);
@@ -67,6 +72,7 @@ impl AppState {
             default_timezone: config.timezone,
             secure_cookies: config.public_url.scheme() == "https",
             allow_private_hosts: config.security.allow_private_hosts,
+            connect_attempts: Default::default(),
             ai: config.ai.as_ref().map(Ai::new).transpose()?,
             owner_seed: OwnerSeed {
                 account: config

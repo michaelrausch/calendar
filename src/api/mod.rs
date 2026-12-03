@@ -4,6 +4,7 @@
 //! - [`write`]: creating, editing, sharing and deleting them
 //! - `/ai`: the optional AI features ([`crate::ai`])
 
+pub(crate) mod account;
 pub(crate) mod read;
 pub(crate) mod write;
 
@@ -14,6 +15,7 @@ use crate::state::AppState;
 pub fn router() -> Router<AppState> {
     Router::new()
         .merge(read::router())
+        .merge(account::router())
         .route("/weather", get(crate::weather::weather))
         .nest("/ai", crate::ai::router())
         .merge(write::router())

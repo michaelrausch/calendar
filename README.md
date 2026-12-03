@@ -137,6 +137,9 @@ Add an `[ai]` section to the config with a Claude API key (see `config.example.t
 | GET | `/auth/callback` | Where the provider sends you back after login |
 | POST | `/auth/logout` | Needs the `X-Requested-With` header. Returns `{redirect}`: where to send the browser to end the provider's session too, or `null` |
 | GET | `/api/me` | `{name, email, timezone, location, shortcuts, ai, connected}`; `connected` is false until the user has a calendar account (other calendar routes then return 409) |
+| GET | `/api/account` | `{connected, url?, username?}`: the user's calendar server (never the password) |
+| PUT | `/api/account` | Connect a CalDAV server: `{url, username, password}`. `url` may be a bare domain (`/.well-known/caldav` is tried). Tests the login by listing calendars and saves it only if that works; replaces any earlier account. Returns `{url, username, calendars: [name]}`. Limited to 10 attempts per 10 minutes. |
+| DELETE | `/api/account` | Disconnect it |
 | GET | `/api/calendars` | `[{id, name, color, description, components: ["event"\|"todo"], ctag}]` |
 | GET | `/api/events?start=&end=[&calendars=a,b]` | Occurrences with repeating events expanded, in the configured zone. Range up to 400 days. |
 | GET | `/api/todos?[calendars=a,b][&status=open\|all]` | Tasks, sorted by due date, then priority, then title |

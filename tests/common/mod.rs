@@ -172,21 +172,28 @@ pub fn config_at(
     user: &str,
     password: &str,
 ) -> Config {
-    Config::from_parts(&config_toml(db_path, oidc_issuer, radicale_url, user, password, "", "", ""), []).unwrap()
+    Config::from_parts(&config_toml(db_path, oidc_issuer, radicale_url, user, password, &Extra::default()), []).unwrap()
 }
 
-/// The test configuration as TOML. `top` is added before the first section
-/// (e.g. `signups = true`), `oidc` inside `[oidc]`, `security` inside `[security]`.
+/// Extra configuration lines: `top` before the first section (e.g. `signups = true`),
+/// `oidc` inside `[oidc]`, `security` inside `[security]`.
+#[derive(Default)]
+pub struct Extra<'a> {
+    pub top: &'a str,
+    pub oidc: &'a str,
+    pub security: &'a str,
+}
+
+/// The test configuration as TOML.
 pub fn config_toml(
     db_path: &str,
     oidc_issuer: &str,
     radicale_url: &str,
     user: &str,
     password: &str,
-    top: &str,
-    oidc: &str,
-    security: &str,
+    extra: &Extra,
 ) -> String {
+    let Extra { top, oidc, security } = extra;
     format!(
         r#"
         public_url = "http://localhost:8080/"
@@ -214,13 +221,13 @@ pub fn config_toml(
 
 /// The app with `top` and `oidc` added to the configuration (see [`config_toml`]).
 pub async fn state_with(oidc_issuer: &str, radicale_url: &str, top: &str, oidc: &str) -> AppState {
-    let toml = config_toml(":memory:", oidc_issuer, radicale_url, "me", "pw", top, oidc, "");
+    let toml = config_toml(":memory:", oidc_issuer, radicale_url, "me", "pw", &Extra { top, oidc, ..Extra::default() });
     AppState::new(&Config::from_parts(&toml, []).unwrap()).await.unwrap()
 }
 
 /// The app with `security` added inside `[security]` (e.g. `allow_private_hosts = true`).
 pub async fn state_with_security(oidc_issuer: &str, radicale_url: &str, security: &str) -> AppState {
-    let toml = config_toml(":memory:", oidc_issuer, radicale_url, "me", "pw", "", "", security);
+    let toml = config_toml(":memory:", oidc_issuer, radicale_url, "me", "pw", &Extra { security, ..Extra::default() });
     AppState::new(&Config::from_parts(&toml, []).unwrap()).await.unwrap()
 }
 
