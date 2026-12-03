@@ -13,7 +13,7 @@ use chrono_tz::Pacific::Auckland;
 
 fn client() -> CalDavClient {
     let url = std::env::var("RADICALE_URL").unwrap_or_else(|_| "http://127.0.0.1:5232/".into());
-    CalDavClient::new(url.parse().unwrap(), "dev".into(), "dev".into()).unwrap()
+    CalDavClient::new(url.parse().unwrap(), "dev".into(), "dev".into(), calendar::caldav::HostPolicy::Any).unwrap()
 }
 
 fn range(a: &str, b: &str) -> Range {

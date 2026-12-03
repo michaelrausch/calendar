@@ -9,6 +9,17 @@ public_url = "http://localhost:8080"
 # IANA time zone everything is shown and written in.
 timezone = "Pacific/Auckland"
 
+[security]
+# Encrypts the calendar-server passwords saved in the database (AES-256-GCM).
+# Generate one with `openssl rand -base64 32` and keep it with your backups, but
+# apart from the database file: lose it and saved passwords can't be read.
+encryption_key_file = "/run/secrets/encryption_key"    # or encryption_key = "..."
+# People other than the owner may only connect calendar servers on the public
+# internet; otherwise the server would connect to any address they type in
+# (including your router, databases and cloud metadata). Set this to let them
+# use servers on your private network too.
+# allow_private_hosts = true
+
 # Where users, their calendar accounts, settings and login sessions are kept
 # (SQLite). Back it up: `sqlite3 calendar.db "VACUUM INTO 'backup.db'"`.
 # In the Docker image this is /data/calendar.db, on a volume.

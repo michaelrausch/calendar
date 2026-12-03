@@ -52,7 +52,8 @@ async fn each_user_sees_only_their_own_calendar_account() {
     let oidc = mock_oidc().await;
     let owners = radicale_with_calendar("Owner's calendar").await;
     let guests = radicale_with_calendar("Guest's calendar").await;
-    let state = common::state(&oidc.uri(), &owners.uri()).await;
+    // The mock servers are on 127.0.0.1, which only the owner may use unless the config says so.
+    let state = common::state_with_security(&oidc.uri(), &owners.uri(), "allow_private_hosts = true").await;
 
     // A second person, added by hand with an account on a different server.
     let guest = state.store.upsert_user("guest-sub", None, None, false).await.unwrap();
@@ -66,6 +67,26 @@ async fn each_user_sees_only_their_own_calendar_account() {
 
     assert_eq!(calendar_names(&app, &owner_cookie.unwrap()).await, ["Owner's calendar"]);
     assert_eq!(calendar_names(&app, &guest_cookie.unwrap()).await, ["Guest's calendar"]);
+}
+
+#[tokio::test]
+async fn other_people_cannot_point_the_server_at_private_addresses() {
+    let oidc = mock_oidc().await;
+    let owners = radicale_with_calendar("Owner's calendar").await;
+    let state = common::state(&oidc.uri(), &owners.uri()).await;
+
+    // The owner's server is on 127.0.0.1 and works; a guest's account pointing there doesn't.
+    let guest = state.store.upsert_user("guest-sub", None, None, false).await.unwrap();
+    state.store.add_account(&guest.id, &owners.uri(), "guest", "pw").await.unwrap();
+    let app = calendar::app(state);
+
+    let (_, owner_cookie) = common::login(&app, &oidc, common::ALLOWED_SUB).await;
+    assert_eq!(calendar_names(&app, &owner_cookie.unwrap()).await, ["Owner's calendar"]);
+
+    let (_, guest_cookie) = common::login(&app, &oidc, "guest-sub").await;
+    let (status, body) = send(&app, get("/api/calendars", &guest_cookie.unwrap())).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body["error"].as_str().unwrap().contains("private network"), "{body}");
 }
 
 #[tokio::test]

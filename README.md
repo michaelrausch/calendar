@@ -57,6 +57,8 @@ Each Auth0 identity is its own account here, so one person who signs up with two
 
 Users, their calendar accounts, settings and login sessions are kept in a SQLite file (`[database] path`, default `calendar.db`; `/data/calendar.db` on a volume in Docker). Logins therefore survive restarts. Back it up with `sqlite3 calendar.db "VACUUM INTO 'backup.db'"`.
 
+- Calendar-server passwords are **encrypted** in the database with `security.encryption_key` (generate one with `openssl rand -base64 32`). Keep the key with your backups but apart from the database file.
+- Servers other than the owner's must be on the public internet (see `security.allow_private_hosts`), so nobody can aim the server at your private network.
 - The **owner** is created from the config (`[owner]`). The `[radicale]` section is copied into the owner's calendar account the first time it's needed, and later edits to it don't change the saved account.
 - The **Signal bot** and **public share links** belong to the owner alone.
 - With `signups = true`, anyone who signs in with a verified email gets a `users` row automatically. They have no calendar account until they connect one (not built yet), so for now they can sign in but see nothing.

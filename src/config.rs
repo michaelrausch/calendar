@@ -9,6 +9,8 @@ use chrono_tz::Tz;
 use serde::Deserialize;
 use url::Url;
 
+use crate::secrets::SecretBox;
+
 const ENV_PREFIX: &str = "CALENDAR__";
 
 /// Fully resolved configuration. Deliberately not `Debug`: it holds secrets.
@@ -18,6 +20,7 @@ pub struct Config {
     pub timezone: Tz,
     /// SQLite file holding users, their calendar accounts, settings and sessions.
     pub database: DatabaseConfig,
+    pub security: SecurityConfig,
     /// A calendar server for the owner's account, created on their first login
     /// (or at startup, when `owner.subject` is set). Optional: the
     /// owner's account can also be added to the database directly.
@@ -81,6 +84,15 @@ pub struct Location {
     pub longitude: f64,
 }
 
+pub struct SecurityConfig {
+    /// Encrypts saved calendar passwords.
+    pub encryption_key: SecretBox,
+    /// Let people connect calendar servers on private networks. Off by default:
+    /// the server would otherwise connect to whatever address a user types in.
+    /// (The owner's own server is always allowed.)
+    pub allow_private_hosts: bool,
+}
+
 pub struct DatabaseConfig {
     /// File path, or `:memory:` (tests).
     pub path: String,
@@ -122,6 +134,8 @@ struct RawConfig {
     timezone: String,
     #[serde(default)]
     database: RawDatabase,
+    #[serde(default)]
+    security: RawSecurity,
     radicale: Option<RawRadicale>,
     oidc: RawOidc,
     #[serde(default)]
@@ -205,6 +219,14 @@ impl Number {
         }
         Ok(v)
     }
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct RawSecurity {
+    encryption_key: Option<String>,
+    encryption_key_file: Option<String>,
+    allow_private_hosts: Option<Flag>,
 }
 
 #[derive(Deserialize, Default)]
@@ -322,6 +344,18 @@ impl RawConfig {
                 })
             }
             None => None,
+        };
+        let security = SecurityConfig {
+            encryption_key: SecretBox::from_base64(&secret(
+                self.security.encryption_key,
+                self.security.encryption_key_file,
+                "security.encryption_key",
+            )?)
+            .context("security.encryption_key")?,
+            allow_private_hosts: match &self.security.allow_private_hosts {
+                Some(f) => f.get("security.allow_private_hosts")?,
+                None => false,
+            },
         };
         let database = DatabaseConfig {
             path: self
@@ -458,6 +492,7 @@ impl RawConfig {
             public_url,
             timezone,
             database,
+            security,
             radicale,
             oidc: OidcConfig {
                 issuer: self.oidc.issuer,
@@ -523,6 +558,8 @@ mod tests {
         url = "http://127.0.0.1:5232/radicale"
         username = "me"
         password = "pw"
+        [security]
+        encryption_key = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
         [oidc]
         issuer = "https://id.example.com"
         client_id = "cid"
@@ -577,6 +614,24 @@ mod tests {
         let c = Config::from_parts(&text, env).unwrap();
         assert_eq!(c.oidc.client_secret, "from-env");
         assert_eq!(c.listen.to_string(), "0.0.0.0:9000");
+    }
+
+    #[test]
+    fn security_settings() {
+        let c = Config::from_parts(BASE, []).unwrap();
+        assert!(!c.security.allow_private_hosts, "private servers are refused unless allowed");
+
+        let on = BASE.replace("[security]", "[security]\n        allow_private_hosts = true");
+        assert!(Config::from_parts(&on, []).unwrap().security.allow_private_hosts);
+
+        let none = BASE.replace(
+            "[security]\n        encryption_key = \"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=\"\n",
+            "",
+        );
+        assert!(Config::from_parts(&none, []).is_err(), "the key is required");
+        let env = [("CALENDAR__SECURITY__ENCRYPTION_KEY".to_string(), "c2hvcnQ=".to_string())];
+        let err = Config::from_parts(&none, env).err().unwrap();
+        assert!(format!("{err:#}").contains("32 bytes"), "{err:#}");
     }
 
     #[test]

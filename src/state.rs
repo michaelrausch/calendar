@@ -12,7 +12,7 @@ use url::Url;
 use crate::{
     ai::Ai,
     auth::{Oidc, User},
-    caldav::CalDavClient,
+    caldav::{CalDavClient, HostPolicy},
     config::{Config, Location, Shortcut},
     error::AppError,
     store::{AccountRow, Settings, Store, UserRow},
@@ -31,13 +31,15 @@ pub struct Inner {
     /// The time zone for people who haven't chosen one.
     pub default_timezone: Tz,
     pub secure_cookies: bool,
+    /// Whether people other than the owner may connect private-network servers.
+    allow_private_hosts: bool,
     /// The AI features; `None` when `[ai]` isn't configured.
     pub ai: Option<Ai>,
     /// What the owner's account is created from, from the config file.
     owner_seed: OwnerSeed,
     /// CalDAV clients by account id, so each keeps its discovered calendar home.
     /// An entry is replaced when its account row changes.
-    clients: Mutex<HashMap<String, (AccountRow, Arc<CalDavClient>)>>,
+    clients: Mutex<HashMap<String, (AccountRow, HostPolicy, Arc<CalDavClient>)>>,
     /// Forecast sources by user id, so each keeps its cache.
     weather: Mutex<HashMap<String, CachedWeather>>,
 }
@@ -57,13 +59,14 @@ struct OwnerSeed {
 
 impl AppState {
     pub async fn new(config: &Config) -> anyhow::Result<Self> {
-        let store = Store::open(&config.database.path).await?;
+        let store = Store::open(&config.database.path, config.security.encryption_key.clone()).await?;
         let oidc = Oidc::discover(config).await?;
         let state = Self(Arc::new(Inner {
             store,
             oidc,
             default_timezone: config.timezone,
             secure_cookies: config.public_url.scheme() == "https",
+            allow_private_hosts: config.security.allow_private_hosts,
             ai: config.ai.as_ref().map(Ai::new).transpose()?,
             owner_seed: OwnerSeed {
                 account: config
@@ -128,9 +131,14 @@ impl AppState {
             .account_for(user_id)
             .await?
             .ok_or_else(|| AppError::NotConnected("no calendar account is connected yet".into()))?;
+        let user = self
+            .store
+            .user_by_id(user_id)
+            .await?
+            .ok_or(AppError::Unauthorized)?;
         let settings = self.settings_for(user_id).await?;
         Ok(UserState {
-            caldav: self.client_for(account)?,
+            caldav: self.client_for(account, self.host_policy(user.is_owner))?,
             weather: self.weather_for(user_id, settings.location, settings.timezone)?,
             user_id: user_id.to_owned(),
             timezone: settings.timezone,
@@ -151,19 +159,33 @@ impl AppState {
         self.user_state(&owner.id).await
     }
 
-    fn client_for(&self, account: AccountRow) -> Result<Arc<CalDavClient>, AppError> {
+    /// Where a person's calendar server may be: the owner's is their own
+    /// choice (often on the private network); other people's must be public
+    /// unless the config allows otherwise.
+    pub fn host_policy(&self, is_owner: bool) -> HostPolicy {
+        if is_owner || self.allow_private_hosts {
+            HostPolicy::Any
+        } else {
+            HostPolicy::PublicOnly
+        }
+    }
+
+    fn client_for(&self, account: AccountRow, policy: HostPolicy) -> Result<Arc<CalDavClient>, AppError> {
         let mut clients = self.clients.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some((seen, client)) = clients.get(&account.id)
+        if let Some((seen, seen_policy, client)) = clients.get(&account.id)
             && *seen == account
+            && *seen_policy == policy
         {
             return Ok(client.clone());
         }
         let url = Url::parse(&account.url).context("the saved calendar server URL is invalid")?;
-        let client = Arc::new(
-            CalDavClient::new(url, account.username.clone(), account.password.clone())
-                .context("creating CalDAV client")?,
-        );
-        clients.insert(account.id.clone(), (account, client.clone()));
+        let client = Arc::new(CalDavClient::new(
+            url,
+            account.username.clone(),
+            account.password.clone(),
+            policy,
+        )?);
+        clients.insert(account.id.clone(), (account, policy, client.clone()));
         Ok(client)
     }
 

@@ -1,5 +1,6 @@
-//! A small CalDAV client for Radicale, using one fixed service account.
+//! A small CalDAV client, logging in to one calendar server with one account.
 
+pub mod hosts;
 pub mod xml;
 
 use chrono::{DateTime, Utc};
@@ -8,6 +9,7 @@ use serde::Serialize;
 use tokio::sync::OnceCell;
 use url::Url;
 
+pub use self::hosts::HostPolicy;
 use self::xml::{APPLE_ICAL, CALDAV, CALSERVER, DAV, DavResponse};
 use crate::ical::time::format_utc;
 
@@ -25,6 +27,11 @@ pub enum Error {
     Xml(#[from] roxmltree::Error),
     #[error("unexpected response from calendar server: {0}")]
     Protocol(String),
+    /// The server address isn't allowed (see [`hosts`]); the message says why.
+    #[error("{0}")]
+    Refused(String),
+    #[error("the calendar server's response is too large")]
+    TooLarge,
     #[error("precondition failed")]
     PreconditionFailed,
     #[error("not found")]
@@ -71,8 +78,12 @@ pub struct CalendarObject {
     pub data: String,
 }
 
+/// The most we read from one response; calendars are small.
+const MAX_BODY: usize = 16 * 1024 * 1024;
+
 pub struct CalDavClient {
     http: reqwest::Client,
+    policy: HostPolicy,
     base: Url,
     username: String,
     password: String,
@@ -101,13 +112,20 @@ const CALENDARS_BODY: &str = r#"<?xml version="1.0" encoding="utf-8"?>
 </d:propfind>"#;
 
 impl CalDavClient {
-    pub fn new(base: Url, username: String, password: String) -> Result<Self, Error> {
-        let http = reqwest::Client::builder()
+    pub fn new(
+        base: Url,
+        username: String,
+        password: String,
+        policy: HostPolicy,
+    ) -> Result<Self, Error> {
+        hosts::check_url(&base, policy)?;
+        let http = hosts::client_builder(policy)
             .user_agent(concat!("calendar-webui/", env!("CARGO_PKG_VERSION")))
             .timeout(std::time::Duration::from_secs(30))
             .build()?;
         Ok(Self {
             http,
+            policy,
             base,
             username,
             password,
@@ -230,7 +248,7 @@ impl CalDavClient {
             .send()
             .await?;
         match resp.status() {
-            StatusCode::MULTI_STATUS => xml::parse_multistatus(&resp.text().await?),
+            StatusCode::MULTI_STATUS => xml::parse_multistatus(&read_text(resp).await?),
             StatusCode::NOT_FOUND => Err(Error::NotFound),
             status => Err(Error::Status {
                 method,
@@ -277,7 +295,7 @@ impl CalDavClient {
         Ok(CalendarObject {
             resource: resource.to_owned(),
             etag,
-            data: resp.text().await?,
+            data: read_text(resp).await?,
         })
     }
 
@@ -380,18 +398,21 @@ impl CalDavClient {
             .collect())
     }
 
-    /// Resolve an href from the server against the base URL, refusing to
-    /// follow it to a different origin (we only ever send credentials to Radicale).
+    /// Resolve an href from the server against the base URL. Refuses to follow
+    /// it to another site (we send credentials with every request), though
+    /// another host of the same site is fine: iCloud's calendars live on
+    /// `p01-caldav.icloud.com`, not the host you sign in at.
     fn resolve(&self, href: &str) -> Result<Url, Error> {
         let url = self
             .base
             .join(href)
             .map_err(|e| Error::Protocol(format!("bad href {href:?}: {e}")))?;
-        if url.origin() != self.base.origin() {
+        if !hosts::same_site(&url, &self.base) {
             return Err(Error::Protocol(format!(
                 "href {href:?} points outside the calendar server"
             )));
         }
+        hosts::check_url(&url, self.policy)?;
         Ok(url)
     }
 }
@@ -425,6 +446,21 @@ fn check(resp: reqwest::Response, method: Method, url: &Url) -> Result<reqwest::
             status,
         }),
     }
+}
+
+/// The response body as text, refusing more than [`MAX_BODY`].
+async fn read_text(mut resp: reqwest::Response) -> Result<String, Error> {
+    if resp.content_length().is_some_and(|n| n > MAX_BODY as u64) {
+        return Err(Error::TooLarge);
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = resp.chunk().await? {
+        if body.len() + chunk.len() > MAX_BODY {
+            return Err(Error::TooLarge);
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(String::from_utf8_lossy(&body).into_owned())
 }
 
 fn etag_of(resp: &reqwest::Response) -> Option<String> {
@@ -471,14 +507,40 @@ mod tests {
     }
 
     #[test]
-    fn refuses_cross_origin_hrefs() {
+    fn refuses_hrefs_to_other_sites() {
         let c = CalDavClient::new(
             "http://radicale:5232/".parse().unwrap(),
             "u".into(),
             "p".into(),
+            HostPolicy::Any,
         )
         .unwrap();
         assert!(c.resolve("/u/cal/").is_ok());
         assert!(c.resolve("https://evil.example/u/").is_err());
+    }
+
+    #[test]
+    fn follows_hrefs_to_other_hosts_of_the_same_site() {
+        // iCloud: you sign in at caldav.icloud.com, your calendars are on a numbered host.
+        let c = CalDavClient::new(
+            "https://caldav.icloud.com/".parse().unwrap(),
+            "u".into(),
+            "p".into(),
+            HostPolicy::PublicOnly,
+        )
+        .unwrap();
+        let home = c.resolve("https://p01-caldav.icloud.com:443/12345/calendars/").unwrap();
+        assert_eq!(home.host_str(), Some("p01-caldav.icloud.com"));
+        assert!(c.resolve("https://icloud.com.evil.example/").is_err());
+    }
+
+    #[test]
+    fn public_only_refuses_private_servers_up_front() {
+        for url in ["http://127.0.0.1:5232/", "http://169.254.169.254/", "http://radicale:5232/", "http://10.0.0.2/"] {
+            let err = CalDavClient::new(url.parse().unwrap(), "u".into(), "p".into(), HostPolicy::PublicOnly)
+                .err()
+                .unwrap_or_else(|| panic!("{url} should be refused"));
+            assert!(matches!(err, Error::Refused(_)), "{url}: {err}");
+        }
     }
 }

@@ -10,6 +10,7 @@ pub mod events;
 pub mod ical;
 pub mod model;
 pub mod recurrence;
+pub mod secrets;
 pub mod share;
 pub mod signal;
 pub mod state;

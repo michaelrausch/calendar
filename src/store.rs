@@ -16,11 +16,15 @@ use sqlx::{
 };
 use tower_sessions_sqlx_store::SqliteStore;
 
-use crate::config::{Location, Shortcut};
+use crate::{
+    config::{Location, Shortcut},
+    secrets::SecretBox,
+};
 
 #[derive(Clone)]
 pub struct Store {
     pool: SqlitePool,
+    secrets: SecretBox,
 }
 
 /// A person who has signed in (or been added by hand).
@@ -33,14 +37,25 @@ pub struct UserRow {
     pub is_owner: bool,
 }
 
-/// A CalDAV server login belonging to a user. Not `Debug`: it holds the password.
-#[derive(Clone, PartialEq, Eq, FromRow)]
+/// A CalDAV server login belonging to a user. Not `Debug`: it holds the
+/// password, which is decrypted when read and encrypted in the database.
+#[derive(Clone, PartialEq, Eq)]
 pub struct AccountRow {
     pub id: String,
     pub user_id: String,
     pub url: String,
     pub username: String,
     pub password: String,
+}
+
+/// An account as stored: the password is encrypted.
+#[derive(FromRow)]
+struct StoredAccount {
+    id: String,
+    user_id: String,
+    url: String,
+    username: String,
+    password: String,
 }
 
 /// What a person can set for themselves.
@@ -62,7 +77,7 @@ struct SettingsRow {
 impl Store {
     /// Open (creating if needed) the database at `path` and bring its schema
     /// up to date. `:memory:` gives a private in-memory database (for tests).
-    pub async fn open(path: &str) -> anyhow::Result<Self> {
+    pub async fn open(path: &str, secrets: SecretBox) -> anyhow::Result<Self> {
         let (options, max_connections) = if path == ":memory:" {
             // A named shared-cache database, so every connection in the pool sees it.
             let name = format!("file:mem-{}?mode=memory&cache=shared", uuid::Uuid::new_v4());
@@ -88,7 +103,35 @@ impl Store {
             .migrate()
             .await
             .context("creating the session table")?;
-        Ok(Self { pool })
+        let store = Self { pool, secrets };
+        store.seal_legacy_passwords().await?;
+        Ok(store)
+    }
+
+    /// Encrypt passwords saved before encryption existed.
+    async fn seal_legacy_passwords(&self) -> anyhow::Result<()> {
+        let rows: Vec<(String, String)> = sqlx::query_as("SELECT id, password FROM caldav_accounts")
+            .fetch_all(&self.pool)
+            .await
+            .context("checking saved passwords")?;
+        for (id, password) in rows.into_iter().filter(|(_, p)| !SecretBox::is_sealed(p)) {
+            sqlx::query("UPDATE caldav_accounts SET password = $1 WHERE id = $2")
+                .bind(self.secrets.seal(&password, &id))
+                .bind(&id)
+                .execute(&self.pool)
+                .await
+                .context("encrypting a saved password")?;
+            tracing::info!("encrypted a calendar password that was saved in plain text");
+        }
+        Ok(())
+    }
+
+    fn unseal(&self, row: StoredAccount) -> anyhow::Result<AccountRow> {
+        let password = self
+            .secrets
+            .open(&row.password, &row.id)
+            .context("reading a saved calendar password")?;
+        Ok(AccountRow { id: row.id, user_id: row.user_id, url: row.url, username: row.username, password })
     }
 
     pub fn pool(&self) -> &SqlitePool {
@@ -157,14 +200,15 @@ impl Store {
 
     /// The user's calendar account (their first, until several are supported).
     pub async fn account_for(&self, user_id: &str) -> anyhow::Result<Option<AccountRow>> {
-        sqlx::query_as(
+        let row: Option<StoredAccount> = sqlx::query_as(
             "SELECT id, user_id, url, username, password FROM caldav_accounts \
              WHERE user_id = $1 ORDER BY created_at, id LIMIT 1",
         )
         .bind(user_id)
         .fetch_optional(&self.pool)
         .await
-        .context("looking up the calendar account")
+        .context("looking up the calendar account")?;
+        row.map(|r| self.unseal(r)).transpose()
     }
 
     pub async fn add_account(
@@ -174,20 +218,27 @@ impl Store {
         username: &str,
         password: &str,
     ) -> anyhow::Result<AccountRow> {
-        sqlx::query_as(
+        let id = uuid::Uuid::new_v4().to_string();
+        sqlx::query(
             "INSERT INTO caldav_accounts (id, user_id, url, username, password, created_at) \
-             VALUES ($1, $2, $3, $4, $5, $6) \
-             RETURNING id, user_id, url, username, password",
+             VALUES ($1, $2, $3, $4, $5, $6)",
         )
-        .bind(uuid::Uuid::new_v4().to_string())
+        .bind(&id)
         .bind(user_id)
         .bind(url)
         .bind(username)
-        .bind(password)
+        .bind(self.secrets.seal(password, &id))
         .bind(Utc::now().timestamp())
-        .fetch_one(&self.pool)
+        .execute(&self.pool)
         .await
-        .context("saving the calendar account")
+        .context("saving the calendar account")?;
+        Ok(AccountRow {
+            id,
+            user_id: user_id.to_owned(),
+            url: url.to_owned(),
+            username: username.to_owned(),
+            password: password.to_owned(),
+        })
     }
 
     // ---- settings ----
@@ -241,8 +292,12 @@ impl Store {
 mod tests {
     use super::*;
 
+    fn secrets() -> SecretBox {
+        SecretBox::from_bytes([9; 32])
+    }
+
     async fn store() -> Store {
-        Store::open(":memory:").await.unwrap()
+        Store::open(":memory:", secrets()).await.unwrap()
     }
 
     #[tokio::test]
@@ -276,6 +331,64 @@ mod tests {
         let acct = s.add_account(&a.id, "http://r/", "ann", "pw").await.unwrap();
         assert_eq!(s.account_for(&a.id).await.unwrap().unwrap().id, acct.id);
         assert!(s.account_for(&b.id).await.unwrap().is_none(), "b can't see a's account");
+    }
+
+    #[tokio::test]
+    async fn passwords_are_encrypted_in_the_database() {
+        let s = store().await;
+        let u = s.upsert_user("a", None, None, false).await.unwrap();
+        let acct = s.add_account(&u.id, "http://r/", "ann", "s3cret-pw").await.unwrap();
+
+        let (raw,): (String,) = sqlx::query_as("SELECT password FROM caldav_accounts WHERE id = $1")
+            .bind(&acct.id)
+            .fetch_one(s.pool())
+            .await
+            .unwrap();
+        assert!(raw.starts_with("v1:") && !raw.contains("s3cret-pw"), "{raw}");
+        assert_eq!(s.account_for(&u.id).await.unwrap().unwrap().password, "s3cret-pw");
+
+        // Moving the ciphertext to another account doesn't decrypt.
+        let other = s.upsert_user("b", None, None, false).await.unwrap();
+        let theirs = s.add_account(&other.id, "http://r/", "bob", "x").await.unwrap();
+        sqlx::query("UPDATE caldav_accounts SET password = $1 WHERE id = $2")
+            .bind(&raw)
+            .bind(&theirs.id)
+            .execute(s.pool())
+            .await
+            .unwrap();
+        assert!(s.account_for(&other.id).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn plain_text_passwords_from_before_encryption_are_sealed_on_open() {
+        let dir = std::env::temp_dir().join(format!("calendar-store-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("db.sqlite");
+        let path = path.to_str().unwrap();
+
+        let s = Store::open(path, secrets()).await.unwrap();
+        let u = s.upsert_user("a", None, None, false).await.unwrap();
+        let acct = s.add_account(&u.id, "http://r/", "ann", "x").await.unwrap();
+        sqlx::query("UPDATE caldav_accounts SET password = 'old-plain' WHERE id = $1")
+            .bind(&acct.id)
+            .execute(s.pool())
+            .await
+            .unwrap();
+        drop(s);
+
+        let s = Store::open(path, secrets()).await.unwrap();
+        assert_eq!(s.account_for(&u.id).await.unwrap().unwrap().password, "old-plain");
+        let (raw,): (String,) = sqlx::query_as("SELECT password FROM caldav_accounts")
+            .fetch_one(s.pool())
+            .await
+            .unwrap();
+        assert!(raw.starts_with("v1:"), "now encrypted");
+
+        // A different key can't read it.
+        drop(s);
+        let wrong = Store::open(path, SecretBox::from_bytes([1; 32])).await.unwrap();
+        assert!(wrong.account_for(&u.id).await.is_err());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[tokio::test]

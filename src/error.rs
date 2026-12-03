@@ -50,6 +50,7 @@ impl IntoResponse for AppError {
             AppError::CalDav(caldav::Error::NotFound) => {
                 (StatusCode::NOT_FOUND, "not found".into())
             }
+            AppError::CalDav(caldav::Error::Refused(why)) => (StatusCode::BAD_REQUEST, why.clone()),
             AppError::CalDav(caldav::Error::PreconditionFailed) => (
                 StatusCode::CONFLICT,
                 "the item was changed elsewhere; reload and try again".into(),
