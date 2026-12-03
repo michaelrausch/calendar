@@ -80,6 +80,9 @@ const norm = (s) => (s.length === 16 ? `${s}:00` : s);
 let etagN = 1;
 // Whether a calendar server is connected (the connect screen shows when it isn't).
 let connected = true;
+// First-run questions answered, and where they stand with paying: free | trial | subscribed | locked.
+let onboarded = true;
+let access = 'free';
 
 http
 	.createServer(async (req, res) => {
@@ -87,8 +90,36 @@ http
 		if (url.pathname === '/__reset' && req.method === 'POST') {
 			reset();
 			connected = true;
+			onboarded = true;
+			access = 'free';
 			return send(res, 204);
 		}
+		// Test hook: set up a person who hasn't onboarded, or whose billing is in some state.
+		if (url.pathname === '/__state' && req.method === 'POST') {
+			const body = await readBody(req);
+			if ('onboarded' in body) onboarded = body.onboarded;
+			if ('access' in body) access = body.access;
+			return send(res, 204);
+		}
+		if (url.pathname === '/api/settings' && req.method === 'PUT') {
+			const body = await readBody(req);
+			if (!body.timezone) return send(res, 400, { error: 'bad time zone' });
+			onboarded = true;
+			return send(res, 204);
+		}
+		if (url.pathname === '/api/billing' && req.method === 'GET') {
+			return json(res, {
+				enabled: access !== 'free',
+				access,
+				// Nine days after the fixed clock the specs use (1 Dec 2026, 10:00 Auckland).
+				until: access === 'trial' ? Date.parse('2026-12-10T10:00:00+13:00') / 1000 : null,
+				status: access === 'subscribed' ? 'active' : null,
+				client_token: null,
+				sandbox: true
+			});
+		}
+		if (url.pathname === '/api/billing/checkout' && req.method === 'POST') return json(res, { url: '/?_ptxn=txn_test' });
+		if (url.pathname === '/api/billing/portal' && req.method === 'POST') return json(res, { url: '/?portal=1' });
 		// Test hook: start from a signed-in person with no calendar server connected.
 		if (url.pathname === '/__unconnect' && req.method === 'POST') {
 			connected = false;
@@ -170,7 +201,7 @@ http
 			o.id = `${o.calendar}/${o.resource}/x`;
 			return send(res, 200, { calendar: o.calendar, resource: o.resource, uid: o.uid, etag: o.etag });
 		}
-		if (url.pathname === '/api/me') return json(res, { connected, name: 'Michael Rausch', email: 'me@example.com', timezone: 'Pacific/Auckland', location: { latitude: -41.29, longitude: 174.78 }, shortcuts: [
+		if (url.pathname === '/api/me') return json(res, { connected, onboarded, name: 'Michael Rausch', email: 'me@example.com', timezone: 'Pacific/Auckland', location: { latitude: -41.29, longitude: 174.78 }, shortcuts: [
 			{ name: 'Outlook', url: 'https://outlook.live.com/mail/', color: '#0f6cbd' },
 			{ name: 'Proton Mail', url: 'https://mail.proton.me/', color: '#6d4aff' },
 			{ name: 'Messenger', url: 'https://www.messenger.com/', color: '#0a7cff' }

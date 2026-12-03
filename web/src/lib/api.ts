@@ -1,5 +1,6 @@
 import type {
 	AiAction,
+	Billing,
 	CalendarInfo,
 	ChatReply,
 	Completed,
@@ -26,6 +27,12 @@ export class ApiError extends Error {
 }
 
 let onUnauthorized: () => void = () => {};
+let onPaymentRequired: () => void = () => {};
+
+/** Called whenever the API says the free trial is over and a subscription is needed. */
+export function whenPaymentRequired(handler: () => void) {
+	onPaymentRequired = handler;
+}
 
 /** Called whenever the API says the session is gone (or never existed). */
 export function whenUnauthorized(handler: () => void) {
@@ -48,6 +55,7 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 		onUnauthorized();
 		throw new ApiError(401, 'not signed in');
 	}
+	if (res.status === 402) onPaymentRequired();
 	if (!res.ok) {
 		let message = `${res.status} ${res.statusText}`;
 		try {
@@ -110,6 +118,16 @@ export const api = {
 	/** Connect a CalDAV server (a bare domain is fine). Saved only if the login works. */
 	connectAccount: (body: { url: string; username: string; password: string }) =>
 		request<ConnectedAccount>('/api/account', json('PUT', body)),
+
+	/** The first-run questions, and later changes: time zone and (optionally) where you are. */
+	saveSettings: (body: { timezone: string; location: { latitude: number; longitude: number } | null }) =>
+		request<void>('/api/settings', json('PUT', body)),
+
+	billing: () => request<Billing>('/api/billing'),
+	/** A link that opens Paddle's payment form. */
+	checkout: () => request<{ url: string }>('/api/billing/checkout', { method: 'POST' }),
+	/** A link to Paddle's page for changing cards, viewing invoices and cancelling. */
+	billingPortal: () => request<{ url: string }>('/api/billing/portal', { method: 'POST' }),
 
 	/** Ends the session. `redirect` is where to go next to end the identity provider's session too. */
 	logout: () => request<{ redirect: string | null }>('/auth/logout', { method: 'POST' }),

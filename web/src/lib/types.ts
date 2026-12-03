@@ -13,6 +13,21 @@ export interface Me {
 	ai?: boolean;
 	/** Whether a calendar server is connected; without one there is nothing to show. */
 	connected?: boolean;
+	/** Whether they've answered the first-run questions (time zone, location). */
+	onboarded?: boolean;
+}
+
+/** Where someone stands with paying (`GET /api/billing`). */
+export interface Billing {
+	/** False on servers that don't charge; everything else is then irrelevant. */
+	enabled: boolean;
+	access: 'free' | 'trial' | 'subscribed' | 'locked';
+	/** Unix seconds: when the trial ends, or a scheduled cancellation takes effect. */
+	until: number | null;
+	/** Paddle's status, e.g. `past_due`. */
+	status: string | null;
+	client_token: string | null;
+	sandbox: boolean;
 }
 
 /** The result of connecting a calendar server. */

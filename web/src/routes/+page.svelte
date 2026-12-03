@@ -5,7 +5,7 @@
 	import '@event-calendar/core/index.css';
 
 	import { describe, eventActions, failureMessage, taskActions } from '#lib/actions.ts';
-	import { api, ApiError, whenUnauthorized } from '#lib/api.ts';
+	import { api, ApiError, whenPaymentRequired, whenUnauthorized } from '#lib/api.ts';
 	import {
 		calendarOptions,
 		localeFirstDay,
@@ -22,6 +22,7 @@
 	import { draftForRange, draftFromOccurrence, type Draft } from '#lib/draft.ts';
 	import { Forecast } from '#lib/forecast.svelte.ts';
 	import { handleKey } from '#lib/keys.ts';
+	import { pendingTransaction, startPaddle } from '#lib/paddle.ts';
 	import { firstName, initials as initialsOf } from '#lib/names.ts';
 	import { KEYS, load, save } from '#lib/storage.ts';
 	import { greeting } from '#lib/sun.ts';
@@ -29,7 +30,7 @@
 	import { toast } from '#lib/toasts.svelte.ts';
 	import { TodoList } from '#lib/todoList.svelte.ts';
 	import { allTags, childrenOf } from '#lib/todos.ts';
-	import type { Me, Occurrence, Parsed, Todo } from '#lib/types.ts';
+	import type { Billing, Me, Occurrence, Parsed, Todo } from '#lib/types.ts';
 	import AiReview from '#lib/components/AiReview.svelte';
 	import Assistant from '#lib/components/Assistant.svelte';
 	import CalendarHeader from '#lib/components/CalendarHeader.svelte';
@@ -38,6 +39,8 @@
 	import EventEditor from '#lib/components/EventEditor.svelte';
 	import MiniMonth from '#lib/components/MiniMonth.svelte';
 	import ConnectCalendar from '#lib/components/ConnectCalendar.svelte';
+	import Onboarding from '#lib/components/Onboarding.svelte';
+	import Paywall from '#lib/components/Paywall.svelte';
 	import SignIn from '#lib/components/SignIn.svelte';
 	import SkyControl from '#lib/components/SkyControl.svelte';
 	import TaskEditor from '#lib/components/TaskEditor.svelte';
@@ -53,6 +56,16 @@
 	let needsLogin = $state(false);
 	/** Signed in, but no calendar server connected yet. */
 	let needsConnect = $state(false);
+	/** Connected, but hasn't answered the first-run questions. */
+	let needsOnboarding = $state(false);
+	/** Where they stand with paying; `null` until loaded (and when the server doesn't charge). */
+	let billing = $state<Billing | null>(null);
+	/** The trial is over and there's no subscription. */
+	let locked = $state(false);
+	/** Just paid; waiting for Paddle's confirmation to reach the server. */
+	let confirming = $state(false);
+	/** Something went wrong opening or confirming a payment. */
+	let paymentProblem = $state<string | null>(null);
 
 	const calendars = new Calendars();
 	const todos = new TodoList(calendars.visibleTasks);
@@ -310,6 +323,49 @@
 		});
 	}
 
+	/** Where they stand with paying; opens the payment form if Paddle sent them back with a purchase. */
+	async function loadBilling() {
+		billing = await api.billing().catch(() => null);
+		locked = billing?.access === 'locked';
+		if (!billing?.enabled || !billing.client_token || !pendingTransaction()) return;
+		try {
+			await startPaddle(billing.client_token, billing.sandbox, paid);
+		} catch (e) {
+			paymentProblem = describe(e, 'Could not open the payment form');
+		}
+	}
+
+	/** Paddle confirms by webhook, usually within seconds; wait for it to arrive. */
+	async function paid() {
+		confirming = true;
+		paymentProblem = null;
+		for (let i = 0; i < 30; i++) {
+			const b = await api.billing().catch(() => null);
+			if (b?.access === 'subscribed') {
+				history.replaceState(null, '', location.pathname);
+				confirming = false;
+				locked = false;
+				return start();
+			}
+			await new Promise((r) => setTimeout(r, 2000));
+		}
+		confirming = false;
+		paymentProblem = 'Your payment went through, but confirming it is taking longer than usual. Reload in a minute.';
+	}
+
+	async function goToLink(get: () => Promise<{ url: string }>) {
+		try {
+			window.location.assign((await get()).url);
+		} catch (e) {
+			toast(describe(e, 'Could not open that page'));
+		}
+	}
+
+	/** Days left of the trial, for the badge in the header. */
+	const trialDays = $derived(
+		billing?.access === 'trial' && billing.until ? Math.max(0, Math.ceil((billing.until * 1000 - now) / 86_400_000)) : null
+	);
+
 	/** Load the signed-in person's data, or ask them to connect a calendar first. */
 	async function start() {
 		try {
@@ -321,6 +377,10 @@
 		}
 		needsConnect = me.connected === false;
 		if (needsConnect) return;
+		needsOnboarding = me.onboarded === false;
+		if (needsOnboarding) return;
+		await loadBilling();
+		if (locked) return;
 		await loadCalendars();
 		options = buildOptions(me.timezone);
 		await Promise.all([loadTodos(), loadToday(), forecast.load(true)]);
@@ -329,6 +389,7 @@
 
 	onMount(() => {
 		whenUnauthorized(() => (needsLogin = true));
+		whenPaymentRequired(() => (locked = true));
 		start();
 
 		let lastDay = today;
@@ -383,6 +444,21 @@
 		onconnected={start}
 		onsignout={logout}
 	/>
+{:else if needsOnboarding}
+	<Onboarding
+		greeting={greeting(theme.clock.hour)}
+		name={firstName(me?.name) || null}
+		onfinished={start}
+		onsignout={logout}
+	/>
+{:else if locked}
+	<Paywall
+		greeting={greeting(theme.clock.hour)}
+		name={firstName(me?.name) || null}
+		{confirming}
+		problem={paymentProblem}
+		onsignout={logout}
+	/>
 {:else if !me && !error}
 	<!-- Checking the session: show nothing rather than flash the sign-in page. -->
 {:else}
@@ -411,6 +487,20 @@
 				Tasks
 				{#if todos.openCount}<span class="badge">{todos.openCount}</span>{/if}
 			</button>
+			{#if billing?.enabled && billing.access === 'trial' && trialDays !== null}
+				<button type="button" class="btn billing" onclick={() => goToLink(api.checkout)}>
+					{trialDays === 1 ? '1 day' : `${trialDays} days`} left · Subscribe
+				</button>
+			{:else if billing?.enabled && billing.access === 'subscribed'}
+				<button
+					type="button"
+					class="btn billing"
+					class:warn={billing.status === 'past_due'}
+					onclick={() => goToLink(api.billingPortal)}
+				>
+					{billing.status === 'past_due' ? 'Update payment' : 'Billing'}
+				</button>
+			{/if}
 			{#if me}
 				<div class="user">
 					<span class="avatar" title={me.email ?? ''}>{initials}</span>
@@ -734,6 +824,10 @@
 		font-weight: 600;
 		color: white;
 		background: linear-gradient(135deg, var(--accent), #e5484d);
+	}
+	.billing.warn {
+		color: var(--danger);
+		border-color: color-mix(in srgb, var(--danger) 45%, transparent);
 	}
 	.link {
 		border: none;
