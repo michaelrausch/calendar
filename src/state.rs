@@ -58,7 +58,7 @@ struct OwnerSeed {
 impl AppState {
     pub async fn new(config: &Config) -> anyhow::Result<Self> {
         let store = Store::open(&config.database.path).await?;
-        let oidc = Oidc::discover(&config.oidc, &config.public_url).await?;
+        let oidc = Oidc::discover(config).await?;
         let state = Self(Arc::new(Inner {
             store,
             oidc,
@@ -72,7 +72,7 @@ impl AppState {
                     .map(|r| (r.url.to_string(), r.username.clone(), r.password.clone())),
                 location: config.location,
                 shortcuts: config.shortcuts.clone(),
-                subject: config.oidc.allowed_subject.clone(),
+                subject: config.owner.subject.clone(),
             },
             clients: Mutex::default(),
             weather: Mutex::default(),

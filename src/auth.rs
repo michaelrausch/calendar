@@ -1,11 +1,12 @@
-//! Login through PocketID (OIDC authorization code flow with PKCE), sessions,
-//! and the middleware that protects the API.
+//! Login through an OpenID Connect provider (Auth0, or any other; authorization
+//! code flow with PKCE), signup, sessions, and the middleware that protects the API.
 
 use anyhow::Context;
 use axum::{
     Router,
     extract::{Query, Request, State},
     http::{Method, StatusCode},
+    Json,
     middleware::Next,
     response::{IntoResponse, Redirect, Response},
     routing::{get, post},
@@ -20,7 +21,11 @@ use serde::{Deserialize, Serialize};
 use tower_sessions::Session;
 use url::Url;
 
-use crate::{config::OidcConfig, error::AppError, state::AppState};
+use crate::{
+    config::{Config, OwnerConfig},
+    error::AppError,
+    state::AppState,
+};
 
 type OidcClient = CoreClient<
     EndpointSet,
@@ -37,8 +42,10 @@ const USER_KEY: &str = "user";
 pub struct Oidc {
     client: OidcClient,
     http: reqwest::Client,
-    allowed_subject: Option<String>,
-    allowed_email: Option<String>,
+    owner: OwnerConfig,
+    signups: bool,
+    /// Where to send the browser after signing out, to end the provider's session too.
+    logout_redirect: Option<Url>,
 }
 
 /// The logged-in user, stored in the session and added to API requests.
@@ -68,7 +75,8 @@ struct CallbackParams {
 
 impl Oidc {
     /// Fetch the provider's discovery document and signing keys.
-    pub async fn discover(cfg: &OidcConfig, public_url: &Url) -> anyhow::Result<Self> {
+    pub async fn discover(config: &Config) -> anyhow::Result<Self> {
+        let (cfg, public_url) = (&config.oidc, &config.public_url);
         // No redirects when talking to the identity provider (recommended by openidconnect to avoid SSRF).
         let http = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
@@ -87,42 +95,71 @@ impl Oidc {
             Some(ClientSecret::new(cfg.client_secret.clone())),
         )
         .set_redirect_uri(RedirectUrl::from_url(redirect));
+        // Auth0's /v2/logout takes the client and where to come back to (which
+        // must be listed under "Allowed Logout URLs" in the Auth0 application).
+        let logout_redirect = cfg.logout_url.clone().map(|mut u| {
+            u.query_pairs_mut()
+                .append_pair("client_id", &cfg.client_id)
+                .append_pair("returnTo", public_url.as_str());
+            u
+        });
         Ok(Self {
             client,
             http,
-            allowed_subject: cfg.allowed_subject.clone(),
-            allowed_email: cfg.allowed_email.clone(),
+            owner: config.owner.clone(),
+            signups: config.signups,
+            logout_redirect,
         })
     }
 
-    fn is_allowed(&self, sub: &str, email: Option<&str>, email_verified: Option<bool>) -> bool {
-        is_allowed(
-            self.allowed_subject.as_deref(),
-            self.allowed_email.as_deref(),
-            sub,
-            email,
-            email_verified,
-        )
+    fn is_owner(&self, sub: &str, email: Option<&str>, email_verified: Option<bool>) -> bool {
+        is_owner(&self.owner, sub, email, email_verified)
     }
 }
 
-/// A login is allowed if the subject matches, or the email matches *and* the
-/// provider says it is verified.
-fn is_allowed(
-    allowed_subject: Option<&str>,
-    allowed_email: Option<&str>,
+/// The owner is the login whose subject matches, or whose email matches *and*
+/// the provider says it is verified.
+fn is_owner(
+    owner: &OwnerConfig,
     sub: &str,
     email: Option<&str>,
     email_verified: Option<bool>,
 ) -> bool {
-    if allowed_subject == Some(sub) {
+    if owner.subject.as_deref() == Some(sub) {
         return true;
     }
-    match (allowed_email, email) {
-        (Some(allowed), Some(email)) => {
-            email_verified == Some(true) && allowed.eq_ignore_ascii_case(email)
+    match (owner.email.as_deref(), email) {
+        (Some(wanted), Some(email)) => {
+            email_verified == Some(true) && wanted.eq_ignore_ascii_case(email)
         }
         _ => false,
+    }
+}
+
+/// Who may log in: the owner, anyone already in the database, and (when
+/// signups are open) anyone whose email the provider has verified.
+#[derive(Debug, PartialEq)]
+enum Admission {
+    Welcome,
+    VerifyEmail,
+    Denied,
+}
+
+fn admission(
+    owner: bool,
+    known: bool,
+    signups: bool,
+    email: Option<&str>,
+    email_verified: Option<bool>,
+) -> Admission {
+    if owner || known {
+        Admission::Welcome
+    } else if !signups {
+        Admission::Denied
+    } else if email.is_some() && email_verified == Some(true) {
+        Admission::Welcome
+    } else {
+        Admission::VerifyEmail
     }
 }
 
@@ -133,9 +170,19 @@ pub fn router() -> Router<AppState> {
         .route("/auth/logout", post(logout))
 }
 
-async fn login(State(state): State<AppState>, session: Session) -> Result<Redirect, AppError> {
+#[derive(Deserialize)]
+struct LoginParams {
+    /// `/auth/login?signup=1` opens the provider on its signup form (Auth0's `screen_hint`).
+    signup: Option<String>,
+}
+
+async fn login(
+    State(state): State<AppState>,
+    session: Session,
+    Query(params): Query<LoginParams>,
+) -> Result<Redirect, AppError> {
     let (challenge, verifier) = PkceCodeChallenge::new_random_sha256();
-    let (url, csrf, nonce) = state
+    let mut request = state
         .oidc
         .client
         .authorize_url(
@@ -145,8 +192,11 @@ async fn login(State(state): State<AppState>, session: Session) -> Result<Redire
         )
         .add_scope(Scope::new("email".into()))
         .add_scope(Scope::new("profile".into()))
-        .set_pkce_challenge(challenge)
-        .url();
+        .set_pkce_challenge(challenge);
+    if state.oidc.signups && params.signup.is_some() {
+        request = request.add_extra_param("screen_hint", "signup");
+    }
+    let (url, csrf, nonce) = request.url();
     let pending = PendingLogin {
         state: csrf.secret().clone(),
         nonce: nonce.secret().clone(),
@@ -198,17 +248,31 @@ async fn callback(
 
     let sub = claims.subject().as_str();
     let email = claims.email().map(|e| e.as_str());
-    // The owner matches the config; anyone else must already have been added
-    // to the database.
-    let is_owner = oidc.is_allowed(sub, email, claims.email_verified());
-    if !is_owner && state.store.user_by_sub(sub).await?.is_none() {
-        // Logged so the owner can find the values to put in allowed_subject / allowed_email.
-        tracing::warn!(sub, email, email_verified = ?claims.email_verified(), "login denied: user not allowed");
-        return Ok((
-            StatusCode::FORBIDDEN,
-            "This account is not allowed to use this calendar.",
-        )
-            .into_response());
+    let verified = claims.email_verified();
+    let is_owner = oidc.is_owner(sub, email, verified);
+    let known = state.store.user_by_sub(sub).await?.is_some();
+    match admission(is_owner, known, oidc.signups, email, verified) {
+        Admission::Welcome => {}
+        Admission::VerifyEmail => {
+            tracing::info!(sub, "signup waiting for a verified email");
+            return Ok((
+                StatusCode::FORBIDDEN,
+                "Please verify your email address (check your inbox for the message from us), then sign in again.",
+            )
+                .into_response());
+        }
+        Admission::Denied => {
+            // Logged so the owner can find the values to put in owner.subject / owner.email.
+            tracing::warn!(sub, email, email_verified = ?verified, "login denied: user not allowed");
+            return Ok((
+                StatusCode::FORBIDDEN,
+                "This account is not allowed to use this calendar.",
+            )
+                .into_response());
+        }
+    }
+    if !known {
+        tracing::info!(sub, "new account");
     }
 
     let name = claims
@@ -232,9 +296,18 @@ async fn callback(
     Ok(Redirect::to("/").into_response())
 }
 
-async fn logout(session: Session) -> Result<StatusCode, AppError> {
+#[derive(Serialize)]
+struct LoggedOut {
+    /// Where to send the browser next to end the provider's session as well
+    /// (Auth0 keeps you signed in otherwise); `null` when there is nowhere to go.
+    redirect: Option<String>,
+}
+
+async fn logout(State(state): State<AppState>, session: Session) -> Result<Json<LoggedOut>, AppError> {
     session.flush().await?;
-    Ok(StatusCode::NO_CONTENT)
+    Ok(Json(LoggedOut {
+        redirect: state.oidc.logout_redirect.as_ref().map(|u| u.to_string()),
+    }))
 }
 
 /// Reject API requests without a logged-in session; make the user available
@@ -262,26 +335,41 @@ pub async fn require_csrf_header(req: Request, next: Next) -> Result<Response, A
 
 #[cfg(test)]
 mod tests {
-    use super::is_allowed;
+    use super::*;
+
+    fn owner(subject: Option<&str>, email: Option<&str>) -> OwnerConfig {
+        OwnerConfig { subject: subject.map(Into::into), email: email.map(Into::into) }
+    }
 
     #[test]
-    fn allow_rules() {
-        assert!(is_allowed(Some("abc"), None, "abc", None, None));
-        assert!(!is_allowed(
-            Some("abc"),
-            None,
-            "abd",
-            Some("me@x.org"),
-            Some(true)
-        ));
+    fn owner_rules() {
+        let by_sub = owner(Some("abc"), None);
+        assert!(is_owner(&by_sub, "abc", None, None));
+        assert!(!is_owner(&by_sub, "abd", Some("me@x.org"), Some(true)));
 
-        let by_email = |email, verified| is_allowed(None, Some("Me@X.org"), "any", email, verified);
-        assert!(by_email(Some("me@x.org"), Some(true)));
-        assert!(
-            !by_email(Some("me@x.org"), Some(false)),
-            "unverified email must not match"
-        );
-        assert!(!by_email(Some("me@x.org"), None));
-        assert!(!by_email(None, Some(true)));
+        let by_email = owner(None, Some("Me@X.org"));
+        let check = |email, verified| is_owner(&by_email, "any", email, verified);
+        assert!(check(Some("me@x.org"), Some(true)));
+        assert!(!check(Some("me@x.org"), Some(false)), "unverified email must not match");
+        assert!(!check(Some("me@x.org"), None));
+        assert!(!check(None, Some(true)));
+
+        assert!(!is_owner(&owner(None, None), "any", Some("me@x.org"), Some(true)));
+    }
+
+    #[test]
+    fn admission_rules() {
+        use Admission::*;
+        let me = Some("me@x.org");
+        // The owner and people already in the database always get in.
+        assert_eq!(admission(true, false, false, None, None), Welcome);
+        assert_eq!(admission(false, true, false, None, None), Welcome);
+        // Closed signups turn everyone else away, verified or not.
+        assert_eq!(admission(false, false, false, me, Some(true)), Denied);
+        // Open signups need a verified email.
+        assert_eq!(admission(false, false, true, me, Some(true)), Welcome);
+        assert_eq!(admission(false, false, true, me, Some(false)), VerifyEmail);
+        assert_eq!(admission(false, false, true, me, None), VerifyEmail);
+        assert_eq!(admission(false, false, true, None, Some(true)), VerifyEmail);
     }
 }

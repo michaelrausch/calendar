@@ -1,6 +1,6 @@
 # calendar
 
-A self-hosted web calendar for your own [Radicale](https://radicale.org) server. You sign in with [PocketID](https://pocket-id.org), and it can optionally use Claude for AI features.
+A self-hosted web calendar for your own [Radicale](https://radicale.org) server. You sign in with any OpenID Connect provider ([Auth0](https://auth0.com), [PocketID](https://pocket-id.org)…), and it can optionally use Claude for AI features.
 
 Radicale is a small, dependable CalDAV server with no real interface for day-to-day use. This app gives it one: a calendar and task manager in the browser, built around a **Today** view. It reads and writes your Radicale collections directly, so your phone's CalDAV apps (iOS Calendar and Reminders, DAVx⁵, Tasks.org, Thunderbird) keep syncing the same data.
 
@@ -9,11 +9,11 @@ Radicale is a small, dependable CalDAV server with no real interface for day-to-
 People who already self-host, or want to, and who:
 
 - **run Radicale** (or plan to) and want a good web UI for it instead of a separate hosted calendar,
-- **use PocketID** (or are happy to add it) for passkey sign-in, so the app has no passwords of its own,
-- **want one person's calendar on their own server**: the owner (the PocketID user or email you allow in the config) can always log in. Other people can log in only if you add them to the database by hand (see [Storage and users](#storage-and-users)); there is no signup yet,
+- **use an OpenID Connect provider** (PocketID, Auth0, or others) for sign-in, so the app has no passwords of its own,
+- **want their own calendar on their own server**: the owner (set under `[owner]` in the config) can always log in. Other people can log in only if you turn on `signups` or add them to the database by hand (see [Storage and users](#storage-and-users)),
 - **might like AI help** with their schedule, but want it off by default, with the option to switch it on using their own Claude API key.
 
-You run it as one small container (a Rust binary that also serves the built web app) next to Radicale and PocketID, usually behind your existing reverse proxy.
+You run it as one small container (a Rust binary that also serves the built web app) next to Radicale and your identity provider, usually behind your existing reverse proxy.
 
 ## What it does
 
@@ -28,15 +28,15 @@ You run it as one small container (a Rust binary that also serves the built web 
 ## Requirements
 
 - A **Radicale** server, with a user that has at least one event calendar (and a task list if you want tasks).
-- A **PocketID** instance (any OIDC provider should work, but PocketID is the one it's built and tested with).
+- An **OpenID Connect provider**: an Auth0 tenant, or a self-hosted one such as PocketID.
 - **Docker**, or Rust and Node.js to build it yourself.
 - Optional: a **Claude API key** for the AI features.
 
 ## Deploying with Docker
 
-1. **Create a client in PocketID.** Make an OIDC client with the callback URL `<public_url>/auth/callback`, and copy its client ID and secret.
-2. **Write the config.** Run `cp config.example.toml config.toml`, then fill in your Radicale URL and credentials, the PocketID issuer and client, `public_url`, `timezone`, and who may log in (`allowed_subject` or `allowed_email`).
-   - If you don't know your PocketID user ID yet, set `allowed_email`, or just try a login: the denied attempt logs the `sub` it saw.
+1. **Create a client in your identity provider.** Make an OIDC client with the callback URL `<public_url>/auth/callback`, and copy its client ID and secret. See [Auth0](#auth0) below if that's your provider.
+2. **Write the config.** Run `cp config.example.toml config.toml`, then fill in your Radicale URL and credentials, the OIDC issuer and client, `public_url`, `timezone`, and who the owner is (`[owner]` `subject` or `email`).
+   - If you don't know your user ID (`sub`) yet, set `owner.email`, or just try a login: the denied attempt logs the `sub` it saw.
    - Any value can also be set as an environment variable `CALENDAR__<SECTION>__<KEY>`, and secrets can be read from files (`password_file`, `client_secret_file`, `api_key_file`).
 3. **Start it:**
    ```sh
@@ -44,13 +44,23 @@ You run it as one small container (a Rust binary that also serves the built web 
    ```
    It listens on `http://localhost:4557`. Put it behind your reverse proxy and set `public_url` to the address you open in the browser. Cookies are marked Secure when that address is https.
 
+### Auth0
+
+1. In the Auth0 dashboard, create an application of type **Regular Web Application**.
+2. Under **Allowed Callback URLs** add `<public_url>/auth/callback`; under **Allowed Logout URLs** add `<public_url>/`.
+3. Copy the domain, client ID and client secret into the config. The issuer is `https://<your-domain>/` **with the trailing slash**.
+4. To let people sign up, set `signups = true`, and enable your sign-up methods (database and/or social connections) in Auth0. New accounts need a verified email: Auth0's database connections send the verification message, and the app asks the person to sign in again afterwards. Signing out also ends the Auth0 session.
+
+Each Auth0 identity is its own account here, so one person who signs up with two different methods gets two accounts unless you link them in Auth0.
+
 ## Storage and users
 
 Users, their calendar accounts, settings and login sessions are kept in a SQLite file (`[database] path`, default `calendar.db`; `/data/calendar.db` on a volume in Docker). Logins therefore survive restarts. Back it up with `sqlite3 calendar.db "VACUUM INTO 'backup.db'"`.
 
-- The **owner** is created from the config. The `[radicale]` section is copied into the owner's calendar account the first time it's needed, and later edits to it don't change the saved account.
+- The **owner** is created from the config (`[owner]`). The `[radicale]` section is copied into the owner's calendar account the first time it's needed, and later edits to it don't change the saved account.
 - The **Signal bot** and **public share links** belong to the owner alone.
-- To let someone else in, insert a `users` row with their identity-provider subject and a `caldav_accounts` row (`user_id`, `url`, `username`, `password`). Each person sees only their own account.
+- With `signups = true`, anyone who signs in with a verified email gets a `users` row automatically. They have no calendar account until they connect one (not built yet), so for now they can sign in but see nothing.
+- Otherwise, to let someone else in, insert a `users` row with their identity-provider subject and a `caldav_accounts` row (`user_id`, `url`, `username`, `password`). Each person sees only their own account.
 
 ## Running from source
 
@@ -73,7 +83,7 @@ Users, their calendar accounts, settings and login sessions are kept in a SQLite
 Run `cargo run` and, in another terminal, `cd web && npm run dev`.
 Vite (on port 5173) proxies `/api` and `/auth` to the backend.
 
-Set `public_url = "http://localhost:5173"` while developing, and register `http://localhost:5173/auth/callback` in PocketID. This way the login round-trip comes back through Vite.
+Set `public_url = "http://localhost:5173"` while developing, and register `http://localhost:5173/auth/callback` in your identity provider. This way the login round-trip comes back through Vite.
 
 The backend is Rust (axum) and the frontend is Svelte. See [PLAN.md](PLAN.md) for the design and phases.
 
@@ -121,9 +131,9 @@ Add an `[ai]` section to the config with a Claude API key (see `config.example.t
 
 | Method | Path | |
 |---|---|---|
-| GET | `/auth/login` | Redirects to PocketID |
-| GET | `/auth/callback` | Where PocketID sends you back after login |
-| POST | `/auth/logout` | Needs the `X-Requested-With` header |
+| GET | `/auth/login` | Redirects to the identity provider. `?signup=1` opens its signup form (Auth0) when signups are on |
+| GET | `/auth/callback` | Where the provider sends you back after login |
+| POST | `/auth/logout` | Needs the `X-Requested-With` header. Returns `{redirect}`: where to send the browser to end the provider's session too, or `null` |
 | GET | `/api/me` | `{name, email, timezone, location, shortcuts, ai, connected}`; `connected` is false until the user has a calendar account (other calendar routes then return 409) |
 | GET | `/api/calendars` | `[{id, name, color, description, components: ["event"\|"todo"], ctag}]` |
 | GET | `/api/events?start=&end=[&calendars=a,b]` | Occurrences with repeating events expanded, in the configured zone. Range up to 400 days. |
@@ -161,7 +171,7 @@ Add an `[ai]` section to the config with a Claude API key (see `config.example.t
 ## Tests
 
 ```sh
-cargo test                                     # unit + integration tests (Radicale and PocketID mocked)
+cargo test                                     # unit + integration tests (Radicale and the identity provider mocked)
 UPDATE_SNAPSHOTS=1 cargo test                  # rewrite tests/snapshots/ after an intended output change (review the diff)
 cargo test --test radicale_live -- --ignored   # against a real Radicale loaded by dev/seed.sh and dev/sample-data.sh
 cd web && npm run check                        # Svelte/TypeScript type-check

@@ -16,7 +16,7 @@ timezone = "Pacific/Auckland"
 # path = "calendar.db"
 
 # The owner's calendar server. It is copied into the database as the owner's
-# account the first time it's needed (at startup if oidc.allowed_subject is set,
+# account the first time it's needed (at startup if owner.subject is set,
 # otherwise on their first login), and later changes here don't update it.
 # Optional: an account can instead be added to the database directly.
 [radicale]
@@ -25,16 +25,31 @@ username = "dev"
 password = "dev"
 # password_file = "/run/secrets/radicale"   # alternative to password
 
+# Login is OpenID Connect: Auth0, PocketID or any other provider.
 [oidc]
-# PocketID base URL (the issuer in /.well-known/openid-configuration).
+# The issuer, exactly as in /.well-known/openid-configuration. For Auth0 that is
+# your tenant URL *with* the trailing slash, e.g. "https://acme.eu.auth0.com/".
 issuer = "https://id.example.com"
 client_id = "replace-me"
 client_secret_file = "/run/secrets/oidc"    # or client_secret = "..."
-# The owner: who may log in, and who the Signal bot and public share links act
-# as. Set at least one. A denied login logs the sub/email it saw.
-# Other people can log in once they have a row in the database's `users` table.
-allowed_subject = ""
-# allowed_email = "you@example.com"         # only matches if email_verified is true
+# Signing out also ends the provider's own session through this URL (the browser
+# is sent there with client_id and returnTo). Defaults to <issuer>v2/logout for
+# *.auth0.com; set it for an Auth0 custom domain. For Auth0, add public_url
+# under "Allowed Logout URLs". Leave unset for providers that don't need it.
+# logout_url = "https://login.example.com/v2/logout"
+
+# The owner: the one account that may use the Signal bot, whose calendar public
+# share links open, and who is never billed. Matched by the provider's subject
+# (the `sub` claim), or by an email the provider says is verified. A denied
+# login logs the sub/email it saw. Set at least one, or turn on signups.
+[owner]
+subject = ""
+# email = "you@example.com"
+
+# Let anyone sign in and get an account (once the provider has verified their
+# email). Off by default: then only the owner and people already in the
+# database's `users` table can log in.
+# signups = true
 
 # Optional: where you are, so the theme follows real sunrise/sunset
 # (dawn, day, dusk, night) and the Today view shows the weather (Open-Meteo).

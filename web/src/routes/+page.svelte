@@ -283,7 +283,12 @@
 	}
 
 	async function logout() {
-		await api.logout().catch(() => {});
+		const out = await api.logout().catch(() => null);
+		// Auth0 keeps its own session, which would sign you straight back in; it sends us back here afterwards.
+		if (out?.redirect) {
+			window.location.assign(out.redirect);
+			return;
+		}
 		signedOut = true;
 	}
 

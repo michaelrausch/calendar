@@ -19,10 +19,14 @@ pub struct Config {
     /// SQLite file holding users, their calendar accounts, settings and sessions.
     pub database: DatabaseConfig,
     /// A calendar server for the owner's account, created on their first login
-    /// (or at startup, when `oidc.allowed_subject` is set). Optional: the
+    /// (or at startup, when `owner.subject` is set). Optional: the
     /// owner's account can also be added to the database directly.
     pub radicale: Option<RadicaleConfig>,
     pub oidc: OidcConfig,
+    pub owner: OwnerConfig,
+    /// Whether anyone who signs in (with a verified email) gets an account.
+    /// Off: only the owner and people already in the database can log in.
+    pub signups: bool,
     /// Where you are, for sunrise/sunset (the UI's theme follows the sun).
     pub location: Option<Location>,
     /// Links on the Today view, in order.
@@ -95,8 +99,18 @@ pub struct OidcConfig {
     pub issuer: String,
     pub client_id: String,
     pub client_secret: String,
-    pub allowed_subject: Option<String>,
-    pub allowed_email: Option<String>,
+    /// Where signing out also ends the identity provider's own session (Auth0's
+    /// `/v2/logout`); `None` signs out of this app only.
+    pub logout_url: Option<Url>,
+}
+
+/// Who the instance owner is: the one account that may use the Signal bot, owns
+/// the public share links and is never billed. Matched by identity-provider
+/// subject, or by a *verified* email.
+#[derive(Debug, Clone, Default)]
+pub struct OwnerConfig {
+    pub subject: Option<String>,
+    pub email: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -110,6 +124,9 @@ struct RawConfig {
     database: RawDatabase,
     radicale: Option<RawRadicale>,
     oidc: RawOidc,
+    #[serde(default)]
+    owner: RawOwner,
+    signups: Option<Flag>,
     location: Option<RawLocation>,
     #[serde(default)]
     shortcut: Vec<RawShortcut>,
@@ -212,8 +229,38 @@ struct RawOidc {
     client_id: String,
     client_secret: Option<String>,
     client_secret_file: Option<String>,
+    logout_url: Option<String>,
+    // Moved to [owner]; kept only to say so.
     allowed_subject: Option<String>,
     allowed_email: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct RawOwner {
+    subject: Option<String>,
+    email: Option<String>,
+}
+
+/// A boolean from TOML, or a string from an environment override.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Flag {
+    Bool(bool),
+    Text(String),
+}
+
+impl Flag {
+    fn get(&self, what: &str) -> Result<bool> {
+        match self {
+            Flag::Bool(b) => Ok(*b),
+            Flag::Text(t) => match t.trim().to_ascii_lowercase().as_str() {
+                "true" | "1" | "yes" | "on" => Ok(true),
+                "false" | "0" | "no" | "off" | "" => Ok(false),
+                _ => bail!("{what} must be true or false"),
+            },
+        }
+    }
 }
 
 fn default_listen() -> String {
@@ -290,13 +337,33 @@ impl RawConfig {
             "oidc.client_secret",
         )?;
 
-        let allowed_subject = self.oidc.allowed_subject.filter(|s| !s.is_empty());
-        let allowed_email = self.oidc.allowed_email.filter(|s| !s.is_empty());
-        if allowed_subject.is_none() && allowed_email.is_none() {
-            bail!(
-                "set oidc.allowed_subject or oidc.allowed_email, otherwise any PocketID user could log in"
-            );
+        if self.oidc.allowed_subject.is_some() || self.oidc.allowed_email.is_some() {
+            bail!("oidc.allowed_subject and oidc.allowed_email are now owner.subject and owner.email (in an [owner] section)");
         }
+        let owner = OwnerConfig {
+            subject: self.owner.subject.filter(|s| !s.is_empty()),
+            email: self.owner.email.filter(|s| !s.is_empty()),
+        };
+        let signups = match &self.signups {
+            Some(f) => f.get("signups")?,
+            None => false,
+        };
+        if owner.subject.is_none() && owner.email.is_none() && !signups {
+            bail!("set owner.subject or owner.email, or signups = true, otherwise nobody could log in");
+        }
+        let logout_url = match self.oidc.logout_url.filter(|u| !u.is_empty()) {
+            Some(u) => Some(
+                Url::parse(&u)
+                    .ok()
+                    .filter(|u| matches!(u.scheme(), "http" | "https"))
+                    .context("oidc.logout_url must be an http(s) URL")?,
+            ),
+            // Auth0 doesn't end its own session from the standard endpoints.
+            None => Url::parse(&self.oidc.issuer)
+                .ok()
+                .filter(|i| i.host_str().is_some_and(|h| h.ends_with(".auth0.com")))
+                .and_then(|i| i.join("v2/logout").ok()),
+        };
 
         let location = match &self.location {
             Some(l) => Some(Location {
@@ -396,9 +463,10 @@ impl RawConfig {
                 issuer: self.oidc.issuer,
                 client_id: self.oidc.client_id,
                 client_secret,
-                allowed_subject,
-                allowed_email,
+                logout_url,
             },
+            owner,
+            signups,
         })
     }
 }
@@ -459,7 +527,8 @@ mod tests {
         issuer = "https://id.example.com"
         client_id = "cid"
         client_secret = "cs"
-        allowed_subject = "sub-1"
+        [owner]
+        subject = "sub-1"
     "#;
 
     #[test]
@@ -468,7 +537,9 @@ mod tests {
         assert_eq!(c.listen.to_string(), "127.0.0.1:8080");
         assert_eq!(c.radicale.unwrap().url.as_str(), "http://127.0.0.1:5232/radicale/");
         assert_eq!(c.timezone, chrono_tz::Pacific::Auckland);
-        assert_eq!(c.oidc.allowed_subject.as_deref(), Some("sub-1"));
+        assert_eq!(c.owner.subject.as_deref(), Some("sub-1"));
+        assert!(!c.signups, "signups are closed unless switched on");
+        assert!(c.oidc.logout_url.is_none());
         assert_eq!(c.database.path, DEFAULT_DATABASE_PATH);
     }
 
@@ -509,10 +580,39 @@ mod tests {
     }
 
     #[test]
-    fn rejects_missing_allow_list() {
-        let text = BASE.replace("allowed_subject = \"sub-1\"", "");
+    fn needs_an_owner_or_open_signups() {
+        let text = BASE.replace("subject = \"sub-1\"", "");
         let err = Config::from_parts(&text, []).err().unwrap();
-        assert!(format!("{err:#}").contains("allowed_subject"));
+        assert!(format!("{err:#}").contains("owner.subject"));
+
+        let open = format!("signups = true\n{text}");
+        assert!(Config::from_parts(&open, []).unwrap().signups);
+        let env = [("CALENDAR__SIGNUPS".to_string(), "true".to_string())];
+        assert!(Config::from_parts(&text, env).unwrap().signups);
+        let bad = [("CALENDAR__SIGNUPS".to_string(), "maybe".to_string())];
+        assert!(Config::from_parts(&text, bad).is_err());
+    }
+
+    #[test]
+    fn the_old_allow_list_keys_say_where_they_went() {
+        let text = BASE.replace("[owner]\n        subject = \"sub-1\"", "");
+        let old = text.replace("client_secret = \"cs\"", "client_secret = \"cs\"\n        allowed_subject = \"sub-1\"");
+        let err = Config::from_parts(&old, []).err().unwrap();
+        assert!(format!("{err:#}").contains("[owner]"));
+    }
+
+    #[test]
+    fn auth0_gets_its_logout_url_by_default() {
+        let auth0 = BASE.replace("https://id.example.com", "https://acme.eu.auth0.com/");
+        let c = Config::from_parts(&auth0, []).unwrap();
+        assert_eq!(c.oidc.logout_url.unwrap().as_str(), "https://acme.eu.auth0.com/v2/logout");
+
+        let custom = auth0.replace(
+            "client_secret = \"cs\"",
+            "client_secret = \"cs\"\n        logout_url = \"https://login.example.com/v2/logout\"",
+        );
+        let c = Config::from_parts(&custom, []).unwrap();
+        assert_eq!(c.oidc.logout_url.unwrap().as_str(), "https://login.example.com/v2/logout");
     }
 
     #[test]

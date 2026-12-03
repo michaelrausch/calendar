@@ -32,7 +32,7 @@
 			<svg viewBox="0 0 20 20" aria-hidden="true"
 				><circle cx="7" cy="10" r="3.5" /><path d="M10.5 10H18M15 10v3M17.5 10v2" /></svg
 			>
-			{going ? 'Opening PocketID…' : farewell ? 'Sign in again' : 'Sign in with PocketID'}
+			{going ? 'Opening sign-in…' : farewell ? 'Sign in again' : 'Sign in'}
 		</a>
 		<p class="fine">Secure single sign-on with OpenID Connect.</p>
 	</section>

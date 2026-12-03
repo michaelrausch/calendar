@@ -60,7 +60,7 @@ pub async fn mock_oidc() -> MockServer {
 }
 
 /// A signed ID token as the provider would issue it.
-pub fn id_token(issuer: &str, sub: &str, nonce: &str) -> String {
+pub fn id_token(issuer: &str, sub: &str, nonce: &str, email_verified: Option<bool>) -> String {
     let now = chrono::Utc::now();
     let claims = CoreIdTokenClaims::new(
         IssuerUrl::new(issuer.into()).unwrap(),
@@ -69,7 +69,8 @@ pub fn id_token(issuer: &str, sub: &str, nonce: &str) -> String {
         now,
         StandardClaims::new(SubjectIdentifier::new(sub.into()))
             .set_name(Some(EndUserName::new("Test User".into()).into()))
-            .set_email(Some(EndUserEmail::new("test@example.com".into()))),
+            .set_email(Some(EndUserEmail::new("test@example.com".into())))
+            .set_email_verified(email_verified),
         EmptyAdditionalClaims {},
     )
     .set_nonce(Some(Nonce::new(nonce.into())));
@@ -91,6 +92,16 @@ pub fn id_token(issuer: &str, sub: &str, nonce: &str) -> String {
 /// Run the full login flow as `sub`. Returns the callback response's status
 /// and, on success, the session cookie to send with later requests.
 pub async fn login(app: &Router, oidc: &MockServer, sub: &str) -> (u16, Option<String>) {
+    login_with(app, oidc, sub, None).await
+}
+
+/// [`login`] with the provider's `email_verified` claim set as given.
+pub async fn login_with(
+    app: &Router,
+    oidc: &MockServer,
+    sub: &str,
+    email_verified: Option<bool>,
+) -> (u16, Option<String>) {
     let res = app
         .clone()
         .oneshot(Request::get("/auth/login").body(Body::empty()).unwrap())
@@ -106,7 +117,7 @@ pub async fn login(app: &Router, oidc: &MockServer, sub: &str) -> (u16, Option<S
             "access_token": "at",
             "token_type": "bearer",
             "expires_in": 3600,
-            "id_token": id_token(&oidc.uri(), sub, &q["nonce"]),
+            "id_token": id_token(&oidc.uri(), sub, &q["nonce"], email_verified),
         })))
         .up_to_n_times(1)
         .mount(oidc)
@@ -161,10 +172,25 @@ pub fn config_at(
     user: &str,
     password: &str,
 ) -> Config {
-    let toml = format!(
+    Config::from_parts(&config_toml(db_path, oidc_issuer, radicale_url, user, password, "", ""), []).unwrap()
+}
+
+/// The test configuration as TOML. `top` is added before the first section
+/// (e.g. `signups = true`), `oidc` inside `[oidc]`.
+pub fn config_toml(
+    db_path: &str,
+    oidc_issuer: &str,
+    radicale_url: &str,
+    user: &str,
+    password: &str,
+    top: &str,
+    oidc: &str,
+) -> String {
+    format!(
         r#"
         public_url = "http://localhost:8080/"
         timezone = "Pacific/Auckland"
+        {top}
         [database]
         path = "{db_path}"
         [radicale]
@@ -175,10 +201,17 @@ pub fn config_at(
         issuer = "{oidc_issuer}"
         client_id = "{CLIENT_ID}"
         client_secret = "secret"
-        allowed_subject = "{ALLOWED_SUB}"
+        {oidc}
+        [owner]
+        subject = "{ALLOWED_SUB}"
         "#
-    );
-    Config::from_parts(&toml, []).unwrap()
+    )
+}
+
+/// The app with `top` and `oidc` added to the configuration (see [`config_toml`]).
+pub async fn state_with(oidc_issuer: &str, radicale_url: &str, top: &str, oidc: &str) -> AppState {
+    let toml = config_toml(":memory:", oidc_issuer, radicale_url, "me", "pw", top, oidc);
+    AppState::new(&Config::from_parts(&toml, []).unwrap()).await.unwrap()
 }
 
 pub async fn state(oidc_issuer: &str, radicale_url: &str) -> AppState {

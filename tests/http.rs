@@ -48,7 +48,7 @@ async fn state_changing_requests_need_csrf_header() {
         )
         .await
         .unwrap();
-    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+    assert_eq!(res.status(), StatusCode::OK);
 }
 
 #[tokio::test]
