@@ -11,7 +11,7 @@ use crate::{
     api::read::{load_events, load_todos},
     caldav::ComponentKind,
     model::Local,
-    state::AppState,
+    state::UserState,
 };
 
 use super::{
@@ -212,7 +212,7 @@ Use busy to mark it busy or free, and repeat to set how it repeats (an RRULE; \"
 
 /// Run a reading tool; `None` if `tool` isn't one. Listed items are added to `seen`.
 pub(super) async fn read(
-    state: &AppState,
+    state: &UserState,
     seen: &mut HashMap<String, Seen>,
     tool: &str,
     input: &Value,
@@ -235,7 +235,7 @@ pub(super) async fn read(
     })
 }
 
-async fn list_calendars(state: &AppState) -> Result<String, String> {
+async fn list_calendars(state: &UserState) -> Result<String, String> {
     #[derive(Serialize)]
     struct Listed<'a> {
         id: &'a str,
@@ -259,7 +259,7 @@ struct ListEvents {
 }
 
 async fn list_events(
-    state: &AppState,
+    state: &UserState,
     seen: &mut HashMap<String, Seen>,
     i: ListEvents,
 ) -> Result<String, String> {
@@ -329,7 +329,7 @@ struct ListTodos {
 }
 
 async fn list_todos(
-    state: &AppState,
+    state: &UserState,
     seen: &mut HashMap<String, Seen>,
     i: ListTodos,
 ) -> Result<String, String> {
@@ -409,7 +409,7 @@ struct FindFreeTime {
     latest: Option<String>,
 }
 
-async fn find_free_time(state: &AppState, i: FindFreeTime) -> Result<String, String> {
+async fn find_free_time(state: &UserState, i: FindFreeTime) -> Result<String, String> {
     if !(5..=24 * 60).contains(&i.duration_minutes) {
         return Err("duration_minutes must be between 5 and 1440".into());
     }

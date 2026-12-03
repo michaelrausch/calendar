@@ -64,7 +64,7 @@ async fn radicale_with_calendars() -> MockServer {
 async fn discovers_and_lists_calendars() {
     let radicale = radicale_with_calendars().await;
     let oidc = common::mock_oidc().await;
-    let state = common::state(&oidc.uri(), &radicale.uri()).await;
+    let state = common::owner_state(&oidc.uri(), &radicale.uri()).await;
 
     let cals = state.caldav.list_calendars().await.unwrap();
     // Listing twice must not repeat discovery (mocks expect exactly one call).
@@ -99,7 +99,7 @@ async fn reports_auth_failures_from_radicale() {
         .mount(&radicale)
         .await;
     let oidc = common::mock_oidc().await;
-    let state = common::state(&oidc.uri(), &radicale.uri()).await;
+    let state = common::owner_state(&oidc.uri(), &radicale.uri()).await;
 
     let err = state.caldav.list_calendars().await.unwrap_err();
     assert!(err.to_string().contains("401"), "{err}");
@@ -139,7 +139,7 @@ END:VCALENDAR&#13;
         .mount(&radicale)
         .await;
     let oidc = common::mock_oidc().await;
-    let state = common::state(&oidc.uri(), &radicale.uri()).await;
+    let state = common::owner_state(&oidc.uri(), &radicale.uri()).await;
 
     let utc = |d| chrono::Utc.with_ymd_and_hms(2026, 11, d, 0, 0, 0).unwrap();
     let range = (utc(30), utc(30) + chrono::TimeDelta::days(7));
@@ -171,7 +171,7 @@ END:VCALENDAR&#13;
 async fn rejects_path_tricks_in_calendar_ids() {
     let radicale = radicale_with_calendars().await;
     let oidc = common::mock_oidc().await;
-    let state = common::state(&oidc.uri(), &radicale.uri()).await;
+    let state = common::owner_state(&oidc.uri(), &radicale.uri()).await;
     for bad in ["", ".", "..", "../other", "a/b", "a?x", "a#b"] {
         assert!(state.caldav.calendar_url(bad).await.is_err(), "{bad:?}");
     }

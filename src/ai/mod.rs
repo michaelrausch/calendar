@@ -32,7 +32,7 @@ use crate::{
     config::AiConfig,
     error::AppError,
     model::Local,
-    state::AppState,
+    state::{AppState, UserState},
 };
 
 use client::Claude;
@@ -70,7 +70,7 @@ pub fn router() -> Router<AppState> {
         .route("/describe", post(helpers::describe))
 }
 
-fn ai(state: &AppState) -> Result<&Ai, AppError> {
+fn ai(state: &UserState) -> Result<&Ai, AppError> {
     state
         .ai
         .as_ref()

@@ -13,6 +13,7 @@ pub mod recurrence;
 pub mod share;
 pub mod signal;
 pub mod state;
+pub mod store;
 #[cfg(test)]
 mod test_util;
 pub mod todos;
@@ -26,14 +27,15 @@ use axum::{
 };
 use tower_http::{set_header::SetResponseHeaderLayer, trace::TraceLayer};
 use tower_sessions::{
-    Expiry, MemoryStore, SessionManagerLayer,
+    Expiry, SessionManagerLayer,
     cookie::{SameSite, time::Duration},
 };
+use tower_sessions_sqlx_store::SqliteStore;
 
 use crate::state::AppState;
 
 pub fn app(state: AppState) -> Router {
-    let sessions = SessionManagerLayer::new(MemoryStore::default())
+    let sessions = SessionManagerLayer::new(SqliteStore::new(state.store.pool().clone()))
         .with_name("calendar_session")
         .with_secure(state.secure_cookies)
         .with_http_only(true)

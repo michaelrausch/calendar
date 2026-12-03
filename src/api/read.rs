@@ -14,7 +14,7 @@ use crate::{
     events::{self, Occurrence},
     ical,
     model::{Local, ObjectRef, Range},
-    state::AppState,
+    state::{AppState, UserState},
     todos::{self, Todo},
 };
 
@@ -40,20 +40,28 @@ struct Me {
     shortcuts: Vec<crate::config::Shortcut>,
     /// Whether the AI features are configured.
     ai: bool,
+    /// Whether they have a calendar account; without one everything else is a 409.
+    connected: bool,
 }
 
-async fn me(State(state): State<AppState>, Extension(user): Extension<User>) -> Json<Me> {
-    Json(Me {
+// Takes the app state, not the user's: it has to work before an account is connected.
+async fn me(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+) -> Result<Json<Me>, AppError> {
+    let settings = state.settings_for(&user.id).await?;
+    Ok(Json(Me {
         name: user.name,
         email: user.email,
-        timezone: state.timezone.name().to_owned(),
-        location: state.location,
-        shortcuts: state.shortcuts.clone(),
+        timezone: settings.timezone.name().to_owned(),
+        location: settings.location,
+        shortcuts: settings.shortcuts,
         ai: state.ai.is_some(),
-    })
+        connected: state.store.account_for(&user.id).await?.is_some(),
+    }))
 }
 
-async fn calendars(State(state): State<AppState>) -> Result<Json<Vec<Calendar>>, AppError> {
+async fn calendars(state: UserState) -> Result<Json<Vec<Calendar>>, AppError> {
     Ok(Json(state.caldav.list_calendars().await?))
 }
 
@@ -67,7 +75,7 @@ struct EventsQuery {
 }
 
 async fn list_events(
-    State(state): State<AppState>,
+    state: UserState,
     Query(q): Query<EventsQuery>,
 ) -> Result<Json<Vec<Occurrence>>, AppError> {
     Ok(Json(load_events(&state, &q.start, &q.end, q.calendars).await?))
@@ -77,7 +85,7 @@ async fn list_events(
 /// in the given calendars (comma-separated; default: all that hold events),
 /// with repeating events expanded, sorted by start.
 pub(crate) async fn load_events(
-    state: &AppState,
+    state: &UserState,
     start: &str,
     end: &str,
     calendars: Option<String>,
@@ -139,7 +147,7 @@ struct TodosQuery {
 }
 
 async fn list_todos(
-    State(state): State<AppState>,
+    state: UserState,
     Query(q): Query<TodosQuery>,
 ) -> Result<Json<Vec<Todo>>, AppError> {
     Ok(Json(
@@ -150,7 +158,7 @@ async fn list_todos(
 /// Tasks in the given lists (comma-separated; default: all that hold tasks),
 /// only open ones unless `all`, sorted by due date, priority and title.
 pub(crate) async fn load_todos(
-    state: &AppState,
+    state: &UserState,
     calendars: Option<String>,
     all: bool,
 ) -> Result<Vec<Todo>, AppError> {
@@ -175,7 +183,7 @@ pub(crate) async fn load_todos(
 
 /// Query the requested calendars (or all that support `component`) concurrently.
 async fn fetch(
-    state: &AppState,
+    state: &UserState,
     calendars: Option<String>,
     component: ComponentKind,
     range: Option<(chrono::DateTime<Utc>, chrono::DateTime<Utc>)>,

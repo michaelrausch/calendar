@@ -1,6 +1,8 @@
 use anyhow::Context;
 use calendar::{config::Config, state::AppState};
 use tokio::net::TcpListener;
+use tower_sessions::session_store::ExpiredDeletion;
+use tower_sessions_sqlx_store::SqliteStore;
 use tracing_subscriber::EnvFilter;
 
 #[tokio::main]
@@ -14,10 +16,21 @@ async fn main() -> anyhow::Result<()> {
     let config = Config::load()?;
     let state = AppState::new(&config).await?;
 
-    // Not fatal: Radicale may come up after us. Discovery is retried on first use.
-    if let Err(e) = state.caldav.calendar_home().await {
-        tracing::warn!(error = %e, "could not reach Radicale yet");
+    // Not fatal: the calendar server may come up after us. Discovery is retried on first use.
+    match state.owner_state().await {
+        Ok(owner) => {
+            if let Err(e) = owner.caldav.calendar_home().await {
+                tracing::warn!(error = %e, "could not reach the owner's calendar server yet");
+            }
+        }
+        Err(e) => tracing::info!(reason = %e, "no owner calendar account yet"),
     }
+
+    // Expired login sessions are deleted hourly.
+    tokio::spawn(
+        SqliteStore::new(state.store.pool().clone())
+            .continuously_delete_expired(std::time::Duration::from_secs(3600)),
+    );
 
     if let Some(signal) = config.signal {
         tokio::spawn(calendar::signal::run(state.clone(), signal));

@@ -9,7 +9,7 @@
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 
-use axum::{Json, extract::State};
+use axum::Json;
 use chrono::{Datelike, NaiveDate, NaiveDateTime, Timelike};
 use serde::Serialize;
 use serde_json::Value;
@@ -19,7 +19,7 @@ use crate::{
     error::AppError,
     events::Occurrence,
     model::Local,
-    state::AppState,
+    state::UserState,
 };
 
 use super::{ai, naive, now_local};
@@ -57,7 +57,7 @@ pub struct Briefing {
     text: String,
 }
 
-pub async fn briefing(State(state): State<AppState>) -> Result<Json<Briefing>, AppError> {
+pub async fn briefing(state: UserState) -> Result<Json<Briefing>, AppError> {
     let ai = ai(&state)?;
     let now = now_local(state.timezone);
     let today = now.date();
@@ -89,6 +89,8 @@ pub async fn briefing(State(state): State<AppState>) -> Result<Json<Briefing>, A
     // only the verdicts (nice day, high UV, bike tomorrow…) count as a change.
     let key = {
         let mut h = DefaultHasher::new();
+        // Whose briefing it is, so one person's is never served to another.
+        state.user_id.hash(&mut h);
         schedule.hash(&mut h);
         weather.signature.hash(&mut h);
         h.finish()

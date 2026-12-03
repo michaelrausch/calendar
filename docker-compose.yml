@@ -11,8 +11,13 @@ services:
       - "4557:8080"
     volumes:
       - ./config.toml:/config/config.toml:ro
+      # Users, calendar accounts, settings and login sessions (SQLite).
+      - calendar-data:/data
       # Secret files referenced by *_file keys, e.g. client_secret_file = "/run/secrets/oidc"
       # - ./secrets/oidc:/run/secrets/oidc:ro
     environment:
       RUST_LOG: calendar=info
     restart: unless-stopped
+
+volumes:
+  calendar-data:

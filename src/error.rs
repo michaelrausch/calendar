@@ -15,6 +15,10 @@ pub enum AppError {
     Forbidden(&'static str),
     #[error("{0}")]
     BadRequest(String),
+    /// The person (or the owner, for the Signal bot and share pages) has no
+    /// usable calendar account yet.
+    #[error("{0}")]
+    NotConnected(String),
     #[error("send the item's etag in an If-Match header")]
     PreconditionRequired,
     /// An outside service (not the calendar server) failed; the message says which.
@@ -40,6 +44,7 @@ impl IntoResponse for AppError {
             AppError::Unauthorized => (StatusCode::UNAUTHORIZED, self.to_string()),
             AppError::Forbidden(_) => (StatusCode::FORBIDDEN, self.to_string()),
             AppError::BadRequest(_) => (StatusCode::BAD_REQUEST, self.to_string()),
+            AppError::NotConnected(_) => (StatusCode::CONFLICT, self.to_string()),
             AppError::PreconditionRequired => (StatusCode::PRECONDITION_REQUIRED, self.to_string()),
             AppError::Upstream(_) => (StatusCode::BAD_GATEWAY, self.to_string()),
             AppError::CalDav(caldav::Error::NotFound) => {

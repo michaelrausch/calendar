@@ -6,7 +6,7 @@
 
 use axum::{
     Json, Router,
-    extract::{Path, State},
+    extract::Path,
     http::{HeaderMap, StatusCode, header},
     routing::{patch, post},
 };
@@ -20,7 +20,7 @@ use crate::{
     events::edit::{self as edit, EventFields, Times},
     ical::{self, Component},
     model::Local,
-    state::AppState,
+    state::{AppState, UserState},
     todos::edit::{self as edit_todo, TodoFields},
 };
 
@@ -65,7 +65,7 @@ pub(crate) struct NewEvent {
 }
 
 async fn create_event(
-    State(state): State<AppState>,
+    state: UserState,
     Path(calendar): Path<String>,
     Json(body): Json<NewEvent>,
 ) -> Result<(StatusCode, Json<Saved>), AppError> {
@@ -75,7 +75,7 @@ async fn create_event(
 // The `save_*` functions are the writes themselves, without HTTP: the handlers
 // call them, and so does the Signal bot when the user accepts a proposal.
 
-pub(crate) async fn save_new_event(state: &AppState, calendar: String, body: &NewEvent) -> Result<Saved, AppError> {
+pub(crate) async fn save_new_event(state: &UserState, calendar: String, body: &NewEvent) -> Result<Saved, AppError> {
     let times = Times::parse_pair(Some(&body.start), Some(&body.end))?.expect("both given");
     create(state, calendar, |uid| {
         edit::new_event(uid, &body.fields, times, state.timezone, Utc::now())
@@ -101,7 +101,7 @@ pub(crate) struct EventPatch {
 }
 
 async fn update_event(
-    State(state): State<AppState>,
+    state: UserState,
     Path((calendar, resource)): Path<(String, String)>,
     headers: HeaderMap,
     Json(body): Json<EventPatch>,
@@ -111,7 +111,7 @@ async fn update_event(
 }
 
 pub(crate) async fn save_event(
-    state: &AppState,
+    state: &UserState,
     calendar: String,
     resource: String,
     etag: &str,
@@ -137,7 +137,7 @@ struct Shared {
 
 /// Turn on the public link for an event (or return the one it already has).
 async fn share_event(
-    State(state): State<AppState>,
+    state: UserState,
     Path((calendar, resource)): Path<(String, String)>,
     headers: HeaderMap,
 ) -> Result<Json<Shared>, AppError> {
@@ -153,7 +153,7 @@ async fn share_event(
 
 /// Turn the public link off; links handed out stop working.
 async fn unshare_event(
-    State(state): State<AppState>,
+    state: UserState,
     Path((calendar, resource)): Path<(String, String)>,
     headers: HeaderMap,
 ) -> Result<Json<Saved>, AppError> {
@@ -169,14 +169,14 @@ async fn unshare_event(
 // ---- tasks ----
 
 async fn create_todo(
-    State(state): State<AppState>,
+    state: UserState,
     Path(calendar): Path<String>,
     Json(fields): Json<TodoFields>,
 ) -> Result<(StatusCode, Json<Saved>), AppError> {
     Ok((StatusCode::CREATED, Json(save_new_todo(&state, calendar, &fields).await?)))
 }
 
-pub(crate) async fn save_new_todo(state: &AppState, calendar: String, fields: &TodoFields) -> Result<Saved, AppError> {
+pub(crate) async fn save_new_todo(state: &UserState, calendar: String, fields: &TodoFields) -> Result<Saved, AppError> {
     create(state, calendar, |uid| {
         edit_todo::new_todo(uid, fields, state.timezone, Utc::now())
     })
@@ -193,7 +193,7 @@ pub(crate) struct TodoPatch {
 }
 
 async fn update_todo(
-    State(state): State<AppState>,
+    state: UserState,
     Path((calendar, resource)): Path<(String, String)>,
     headers: HeaderMap,
     Json(body): Json<TodoPatch>,
@@ -203,7 +203,7 @@ async fn update_todo(
 }
 
 pub(crate) async fn save_todo(
-    state: &AppState,
+    state: &UserState,
     calendar: String,
     resource: String,
     etag: &str,
@@ -232,7 +232,7 @@ pub(crate) struct Completed {
 }
 
 async fn complete_todo(
-    State(state): State<AppState>,
+    state: UserState,
     Path((calendar, resource)): Path<(String, String)>,
     headers: HeaderMap,
     Json(body): Json<CompleteBody>,
@@ -242,7 +242,7 @@ async fn complete_todo(
 }
 
 pub(crate) async fn save_completed(
-    state: &AppState,
+    state: &UserState,
     calendar: String,
     resource: String,
     etag: &str,
@@ -263,7 +263,7 @@ pub(crate) async fn save_completed(
 // ---- shared ----
 
 async fn delete_item(
-    State(state): State<AppState>,
+    state: UserState,
     Path((calendar, resource)): Path<(String, String)>,
     headers: HeaderMap,
 ) -> Result<StatusCode, AppError> {
@@ -273,7 +273,7 @@ async fn delete_item(
 }
 
 /// Delete an event or task, guarded by its ETag.
-pub(crate) async fn remove(state: &AppState, calendar: &str, resource: &str, etag: &str) -> Result<(), AppError> {
+pub(crate) async fn remove(state: &UserState, calendar: &str, resource: &str, etag: &str) -> Result<(), AppError> {
     state.caldav.delete_object(calendar, resource, etag).await?;
     tracing::info!(%calendar, %resource, "item deleted");
     Ok(())
@@ -281,7 +281,7 @@ pub(crate) async fn remove(state: &AppState, calendar: &str, resource: &str, eta
 
 /// Build a new object with a fresh UID and store it without overwriting anything.
 async fn create(
-    state: &AppState,
+    state: &UserState,
     calendar: String,
     build: impl FnOnce(&str) -> Result<Component, EditError>,
 ) -> Result<Saved, AppError> {
@@ -309,7 +309,7 @@ async fn create(
 /// Read an object, change it, write it back guarded by the client's ETag, and
 /// optionally move it to another calendar.
 async fn modify<T>(
-    state: &AppState,
+    state: &UserState,
     calendar: String,
     resource: String,
     etag: &str,

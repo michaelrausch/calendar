@@ -38,8 +38,18 @@ use self::{
 use crate::{
     caldav,
     ical::{self, Component},
-    state::AppState,
+    state::{AppState, UserState},
 };
+
+/// Share links carry no user, so for now they open the owner's calendar. They
+/// get a per-link record (naming whose event it is) when users can bring their
+/// own accounts.
+async fn owner(state: &AppState) -> Result<UserState, Problem> {
+    state.owner_state().await.map_err(|e| {
+        tracing::error!(error = %e, "no owner account to open a shared event from");
+        Problem::Server
+    })
+}
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -48,7 +58,7 @@ pub fn router() -> Router<AppState> {
 }
 
 /// The shared object, if the link is valid. Tries `{stem}.ics`, then `{stem}`.
-async fn load(state: &AppState, calendar: &str, stem: &str, token: &str) -> Result<Component, Problem> {
+async fn load(state: &UserState, calendar: &str, stem: &str, token: &str) -> Result<Component, Problem> {
     if !well_formed(token) {
         return Err(Problem::Gone);
     }
@@ -78,6 +88,10 @@ async fn download(
     State(state): State<AppState>,
     Path((calendar, stem, token)): Path<(String, String, String)>,
 ) -> Response {
+    let state = match owner(&state).await {
+        Ok(s) => s,
+        Err(p) => return problem_page(p),
+    };
     let cal = match load(&state, &calendar, &stem, &token).await {
         Ok(c) => c,
         Err(p) => return problem_page(p),
@@ -101,6 +115,10 @@ async fn page(
     State(state): State<AppState>,
     Path((calendar, stem, token)): Path<(String, String, String)>,
 ) -> Response {
+    let state = match owner(&state).await {
+        Ok(s) => s,
+        Err(p) => return problem_page(p),
+    };
     let cal = match load(&state, &calendar, &stem, &token).await {
         Ok(c) => c,
         Err(p) => return problem_page(p),
@@ -115,7 +133,7 @@ async fn page(
 }
 
 /// The calendar's colour as `#rrggbb`, or a default blue.
-async fn calendar_color(state: &AppState, id: &str) -> String {
+async fn calendar_color(state: &UserState, id: &str) -> String {
     state
         .caldav
         .list_calendars()

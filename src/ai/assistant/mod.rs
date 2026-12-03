@@ -23,11 +23,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-use axum::{Json, extract::State};
+use axum::Json;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
-use crate::{edit::check_required, error::AppError, state::AppState};
+use crate::{edit::check_required, error::AppError, state::UserState};
 
 use super::{Ai, ai, now_text};
 use propose::{Proposal, Seen, seen_key};
@@ -43,6 +43,8 @@ const MAX_CONVERSATIONS: usize = 20;
 
 #[derive(Default)]
 pub struct Conversation {
+    /// Whose it is (`users.id`); nobody else may continue it.
+    user: String,
     messages: Vec<Value>,
     /// Items the model has listed, by `calendar/resource`: what proposals may refer to.
     seen: HashMap<String, Seen>,
@@ -84,12 +86,18 @@ impl Ai {
     }
 
     /// Lend out a conversation (a new one when `id` is `None`).
-    fn lease(&self, id: Option<&str>) -> Result<Lease<'_>, AppError> {
+    fn lease(&self, user: &str, id: Option<&str>) -> Result<Lease<'_>, AppError> {
         let mut all = self.conversations.lock().unwrap_or_else(PoisonError::into_inner);
         all.retain(|_, e| !matches!(e, Entry::Idle { touched, .. } if touched.elapsed() >= IDLE));
         let (id, conversation) = match id {
             Some(id) => match all.get(id) {
+                // Someone else's conversation looks the same as one that's gone.
                 None => {
+                    return Err(AppError::BadRequest(
+                        "this conversation has expired; start a new one".into(),
+                    ));
+                }
+                Some(Entry::Idle { conversation, .. }) if conversation.user != user => {
                     return Err(AppError::BadRequest(
                         "this conversation has expired; start a new one".into(),
                     ));
@@ -120,7 +128,7 @@ impl Ai {
                 }
                 let id = uuid::Uuid::new_v4().to_string();
                 all.insert(id.clone(), Entry::Busy);
-                (id, Conversation { next_action: 1, ..Conversation::default() })
+                (id, Conversation { user: user.to_owned(), next_action: 1, ..Conversation::default() })
             }
         };
         Ok(Lease { ai: self, id, conversation })
@@ -207,7 +215,7 @@ pub struct ChatResponse {
 }
 
 pub async fn chat(
-    State(state): State<AppState>,
+    state: UserState,
     Json(req): Json<ChatRequest>,
 ) -> Result<Json<ChatResponse>, AppError> {
     let turn = ai(&state)?
@@ -221,7 +229,7 @@ impl Ai {
     /// `applied` and `skipped` are ids of earlier proposals and what the user did with them.
     pub(crate) async fn converse(
         &self,
-        state: &AppState,
+        state: &UserState,
         channel: Channel,
         id: Option<&str>,
         message: &str,
@@ -229,7 +237,7 @@ impl Ai {
         skipped: &[String],
     ) -> Result<Turn, AppError> {
         check_required(message, MAX_MESSAGE, "the message")?;
-        let mut conv = self.lease(id)?;
+        let mut conv = self.lease(&state.user_id, id)?;
 
         let note = conv.note(state, applied, skipped);
         // The history is only ever appended to: each thinking block is bound to
@@ -246,7 +254,7 @@ impl Ai {
 
 impl Conversation {
     /// The app's note before the user's text: the time, and what happened to the proposals.
-    fn note(&mut self, state: &AppState, applied: &[String], skipped: &[String]) -> String {
+    fn note(&mut self, state: &UserState, applied: &[String], skipped: &[String]) -> String {
         let summaries = |ids: &[String]| {
             ids.iter()
                 .filter_map(|i| self.proposed.get(i))
@@ -305,7 +313,7 @@ fn push_user_text(messages: &mut Vec<Value>, text: String) {
 
 /// The model–tool loop for one user message.
 async fn run(
-    state: &AppState,
+    state: &UserState,
     ai: &Ai,
     channel: Channel,
     conv: &mut Conversation,
@@ -381,7 +389,7 @@ enum Output {
 
 /// Run one tool call; an `Err` goes back to the model as a tool error.
 async fn call(
-    state: &AppState,
+    state: &UserState,
     conv: &mut Conversation,
     name: &str,
     input: &Value,
@@ -411,15 +419,24 @@ mod tests {
         let ai = Ai::new(&crate::config::AiConfig { api_key: "k".into(), model: "m".into() }).unwrap();
         let err = |r: Result<Lease, AppError>| r.err().map(|e| e.to_string()).unwrap_or_default();
 
-        let first = ai.lease(None).unwrap();
+        let first = ai.lease("u", None).unwrap();
         let id = first.id.clone();
-        assert!(err(ai.lease(Some(&id))).contains("still answering"));
+        assert!(err(ai.lease("u", Some(&id))).contains("still answering"));
         drop(first);
-        let mut again = ai.lease(Some(&id)).unwrap();
+        let mut again = ai.lease("u", Some(&id)).unwrap();
         again.next_action = 7;
         drop(again);
-        assert_eq!(ai.lease(Some(&id)).unwrap().next_action, 7);
-        assert!(err(ai.lease(Some("nope"))).contains("expired"));
+        assert_eq!(ai.lease("u", Some(&id)).unwrap().next_action, 7);
+        assert!(err(ai.lease("u", Some("nope"))).contains("expired"));
+    }
+
+    #[test]
+    fn a_conversation_belongs_to_its_user() {
+        let ai = Ai::new(&crate::config::AiConfig { api_key: "k".into(), model: "m".into() }).unwrap();
+        let id = ai.lease("alice", None).unwrap().id.clone();
+        let theirs = ai.lease("bob", Some(&id)).err().map(|e| e.to_string()).unwrap_or_default();
+        assert!(theirs.contains("expired"), "another user is told it doesn't exist, got {theirs:?}");
+        assert!(ai.lease("alice", Some(&id)).is_ok(), "and it is untouched for its owner");
     }
 
     #[test]

@@ -11,7 +11,7 @@ use crate::{
     error::AppError,
     events::Occurrence,
     model::Local,
-    state::AppState,
+    state::UserState,
     todos::Todo,
 };
 
@@ -56,7 +56,7 @@ Plain text only: no markdown, no asterisks, no headings, no lists, no emoji. Be 
 
 impl Ai {
     /// The message to send: Mochi's note, then the agenda.
-    pub(crate) async fn digest(&self, state: &AppState, which: Digest) -> Result<String, AppError> {
+    pub(crate) async fn digest(&self, state: &UserState, which: Digest) -> Result<String, AppError> {
         let now = now_local(state.timezone);
         let today = now.date();
         let fmt = |d: NaiveDate| d.format("%Y-%m-%d").to_string();

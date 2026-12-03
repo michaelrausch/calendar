@@ -5,7 +5,7 @@
 //! - `POST /api/ai/breakdown`: split a task into steps with due dates
 //! - `POST /api/ai/describe`: write an event's notes (e.g. before sharing it)
 
-use axum::{Json, extract::State};
+use axum::Json;
 use chrono::{NaiveDate, NaiveDateTime, NaiveTime, TimeDelta};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -15,7 +15,7 @@ use crate::{
     edit::{MAX_TITLE, check_required},
     error::AppError,
     model::Local,
-    state::AppState,
+    state::UserState,
 };
 
 use super::{ai, naive, now_local, now_text, slots};
@@ -54,7 +54,7 @@ pub struct Suggestions {
 }
 
 pub async fn suggest_times(
-    State(state): State<AppState>,
+    state: UserState,
     Json(req): Json<SuggestRequest>,
 ) -> Result<Json<Suggestions>, AppError> {
     let ai = ai(&state)?;
@@ -205,7 +205,7 @@ struct Step {
 }
 
 pub async fn breakdown(
-    State(state): State<AppState>,
+    state: UserState,
     Json(req): Json<BreakdownRequest>,
 ) -> Result<Json<Steps>, AppError> {
     let ai = ai(&state)?;
@@ -268,7 +268,7 @@ pub struct Described {
 }
 
 pub async fn describe(
-    State(state): State<AppState>,
+    state: UserState,
     Json(req): Json<DescribeRequest>,
 ) -> Result<Json<Described>, AppError> {
     let ai = ai(&state)?;

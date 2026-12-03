@@ -34,7 +34,7 @@ use crate::{
     caldav,
     config::SignalConfig,
     error::AppError,
-    state::AppState,
+    state::{AppState, UserState},
 };
 
 /// How often to ping over the websocket, so proxies don't close it as idle.
@@ -213,9 +213,15 @@ impl Bot {
         (!ts.is_some_and(|t| self.outbox.sent_by_us(t))).then_some(text)
     }
 
+    /// Answer as the instance owner: the bot is theirs alone, and acts on
+    /// their calendar account.
     async fn handle(&mut self, state: &AppState, text: &str) {
         let started = Instant::now();
-        let reply = match self.answer(state, text).await {
+        let answer = match state.owner_state().await {
+            Ok(owner) => self.answer(&owner, text).await,
+            Err(e) => Err(e),
+        };
+        let reply = match answer {
             Ok(r) => r,
             Err(e) => format!("Sorry, that didn't work: {}.", error_text(&e)),
         };
@@ -230,7 +236,7 @@ impl Bot {
         }
     }
 
-    async fn answer(&mut self, state: &AppState, text: &str) -> Result<String, AppError> {
+    async fn answer(&mut self, state: &UserState, text: &str) -> Result<String, AppError> {
         let paused = self.last_message.is_none_or(|t| t.elapsed() >= IDLE);
         self.last_message = Some(Instant::now());
         if NEW.contains(&text.trim().trim_end_matches(['.', '!']).to_lowercase().as_str()) {
@@ -278,7 +284,7 @@ impl Bot {
     }
 
     /// Apply the proposals numbered in `picked` (1-based); the rest are not applied.
-    async fn decide(&mut self, state: &AppState, picked: &[usize]) -> String {
+    async fn decide(&mut self, state: &UserState, picked: &[usize]) -> String {
         let mut lines = Vec::new();
         for (i, action) in std::mem::take(&mut self.pending).iter().enumerate() {
             let id = action.id().to_owned();

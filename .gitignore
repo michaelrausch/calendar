@@ -7,3 +7,6 @@
 /.claude/settings.local.json
 /web/test-results
 /web/playwright-report
+/*.db
+/*.db-wal
+/*.db-shm

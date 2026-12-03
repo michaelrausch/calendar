@@ -1,0 +1,309 @@
+//! The database: users, their calendar accounts and settings (sessions live in
+//! the same file, managed by `tower-sessions-sqlx-store`).
+//!
+//! SQLite for now. Everything that touches SQL is in this file, and the schema
+//! (`migrations/`) sticks to portable types, so moving to Postgres later means
+//! changing this module and the migrations, not the handlers.
+
+use std::{str::FromStr, time::Duration};
+
+use anyhow::Context;
+use chrono::Utc;
+use chrono_tz::Tz;
+use sqlx::{
+    FromRow, SqlitePool,
+    sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous},
+};
+use tower_sessions_sqlx_store::SqliteStore;
+
+use crate::config::{Location, Shortcut};
+
+#[derive(Clone)]
+pub struct Store {
+    pool: SqlitePool,
+}
+
+/// A person who has signed in (or been added by hand).
+#[derive(Debug, Clone, FromRow)]
+pub struct UserRow {
+    pub id: String,
+    pub sub: String,
+    pub email: Option<String>,
+    pub name: Option<String>,
+    pub is_owner: bool,
+}
+
+/// A CalDAV server login belonging to a user. Not `Debug`: it holds the password.
+#[derive(Clone, PartialEq, Eq, FromRow)]
+pub struct AccountRow {
+    pub id: String,
+    pub user_id: String,
+    pub url: String,
+    pub username: String,
+    pub password: String,
+}
+
+/// What a person can set for themselves.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Settings {
+    pub timezone: Tz,
+    pub location: Option<Location>,
+    pub shortcuts: Vec<Shortcut>,
+}
+
+#[derive(FromRow)]
+struct SettingsRow {
+    timezone: String,
+    latitude: Option<f64>,
+    longitude: Option<f64>,
+    shortcuts: String,
+}
+
+impl Store {
+    /// Open (creating if needed) the database at `path` and bring its schema
+    /// up to date. `:memory:` gives a private in-memory database (for tests).
+    pub async fn open(path: &str) -> anyhow::Result<Self> {
+        let (options, max_connections) = if path == ":memory:" {
+            // A named shared-cache database, so every connection in the pool sees it.
+            let name = format!("file:mem-{}?mode=memory&cache=shared", uuid::Uuid::new_v4());
+            (SqliteConnectOptions::from_str(&name)?, 4)
+        } else {
+            (SqliteConnectOptions::new().filename(path).create_if_missing(true), 8)
+        };
+        let options = options
+            .journal_mode(SqliteJournalMode::Wal)
+            .synchronous(SqliteSynchronous::Normal)
+            .foreign_keys(true)
+            .busy_timeout(Duration::from_secs(5));
+        let pool = SqlitePoolOptions::new()
+            .max_connections(max_connections)
+            .connect_with(options)
+            .await
+            .with_context(|| format!("opening database {path}"))?;
+        sqlx::migrate!("./migrations")
+            .run(&pool)
+            .await
+            .context("migrating the database")?;
+        SqliteStore::new(pool.clone())
+            .migrate()
+            .await
+            .context("creating the session table")?;
+        Ok(Self { pool })
+    }
+
+    pub fn pool(&self) -> &SqlitePool {
+        &self.pool
+    }
+
+    // ---- users ----
+
+    /// Create the user for `sub`, or update the name and email we know for them.
+    /// `owner` marks them as the instance owner; it never un-marks one.
+    pub async fn upsert_user(
+        &self,
+        sub: &str,
+        name: Option<&str>,
+        email: Option<&str>,
+        owner: bool,
+    ) -> anyhow::Result<UserRow> {
+        sqlx::query_as(
+            "INSERT INTO users (id, sub, email, name, is_owner, created_at) \
+             VALUES ($1, $2, $3, $4, $5, $6) \
+             ON CONFLICT (sub) DO UPDATE SET \
+               email = COALESCE(excluded.email, users.email), \
+               name = COALESCE(excluded.name, users.name), \
+               is_owner = CASE WHEN excluded.is_owner = 1 THEN 1 ELSE users.is_owner END \
+             RETURNING id, sub, email, name, is_owner",
+        )
+            .bind(uuid::Uuid::new_v4().to_string())
+            .bind(sub)
+            .bind(email)
+            .bind(name)
+            .bind(i64::from(owner))
+            .bind(Utc::now().timestamp())
+            .fetch_one(&self.pool)
+            .await
+            .context("saving the user")
+    }
+
+    pub async fn user_by_sub(&self, sub: &str) -> anyhow::Result<Option<UserRow>> {
+        sqlx::query_as("SELECT id, sub, email, name, is_owner FROM users WHERE sub = $1")
+            .bind(sub)
+            .fetch_optional(&self.pool)
+            .await
+            .context("looking up a user")
+    }
+
+    pub async fn user_by_id(&self, id: &str) -> anyhow::Result<Option<UserRow>> {
+        sqlx::query_as("SELECT id, sub, email, name, is_owner FROM users WHERE id = $1")
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await
+            .context("looking up a user")
+    }
+
+    /// The instance owner (the earliest user marked as one).
+    pub async fn owner(&self) -> anyhow::Result<Option<UserRow>> {
+        sqlx::query_as(
+            "SELECT id, sub, email, name, is_owner FROM users \
+             WHERE is_owner = 1 ORDER BY created_at, id LIMIT 1",
+        )
+        .fetch_optional(&self.pool)
+        .await
+        .context("looking up the owner")
+    }
+
+    // ---- calendar accounts ----
+
+    /// The user's calendar account (their first, until several are supported).
+    pub async fn account_for(&self, user_id: &str) -> anyhow::Result<Option<AccountRow>> {
+        sqlx::query_as(
+            "SELECT id, user_id, url, username, password FROM caldav_accounts \
+             WHERE user_id = $1 ORDER BY created_at, id LIMIT 1",
+        )
+        .bind(user_id)
+        .fetch_optional(&self.pool)
+        .await
+        .context("looking up the calendar account")
+    }
+
+    pub async fn add_account(
+        &self,
+        user_id: &str,
+        url: &str,
+        username: &str,
+        password: &str,
+    ) -> anyhow::Result<AccountRow> {
+        sqlx::query_as(
+            "INSERT INTO caldav_accounts (id, user_id, url, username, password, created_at) \
+             VALUES ($1, $2, $3, $4, $5, $6) \
+             RETURNING id, user_id, url, username, password",
+        )
+        .bind(uuid::Uuid::new_v4().to_string())
+        .bind(user_id)
+        .bind(url)
+        .bind(username)
+        .bind(password)
+        .bind(Utc::now().timestamp())
+        .fetch_one(&self.pool)
+        .await
+        .context("saving the calendar account")
+    }
+
+    // ---- settings ----
+
+    /// The user's saved settings, if they have any.
+    pub async fn settings(&self, user_id: &str) -> anyhow::Result<Option<Settings>> {
+        let row: Option<SettingsRow> = sqlx::query_as(
+            "SELECT timezone, latitude, longitude, shortcuts FROM user_settings WHERE user_id = $1",
+        )
+        .bind(user_id)
+        .fetch_optional(&self.pool)
+        .await
+        .context("loading settings")?;
+        row.map(|r| {
+            Ok(Settings {
+                timezone: r
+                    .timezone
+                    .parse()
+                    .map_err(|_| anyhow::anyhow!("saved timezone {:?} is unknown", r.timezone))?,
+                location: r
+                    .latitude
+                    .zip(r.longitude)
+                    .map(|(latitude, longitude)| Location { latitude, longitude }),
+                shortcuts: serde_json::from_str(&r.shortcuts).context("saved shortcuts are invalid")?,
+            })
+        })
+        .transpose()
+    }
+
+    pub async fn save_settings(&self, user_id: &str, s: &Settings) -> anyhow::Result<()> {
+        sqlx::query(
+            "INSERT INTO user_settings (user_id, timezone, latitude, longitude, shortcuts) \
+             VALUES ($1, $2, $3, $4, $5) \
+             ON CONFLICT (user_id) DO UPDATE SET \
+               timezone = excluded.timezone, latitude = excluded.latitude, \
+               longitude = excluded.longitude, shortcuts = excluded.shortcuts",
+        )
+        .bind(user_id)
+        .bind(s.timezone.name())
+        .bind(s.location.map(|l| l.latitude))
+        .bind(s.location.map(|l| l.longitude))
+        .bind(serde_json::to_string(&s.shortcuts)?)
+        .execute(&self.pool)
+        .await
+        .context("saving settings")?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn store() -> Store {
+        Store::open(":memory:").await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn upsert_keeps_identity_and_never_unmarks_the_owner() {
+        let s = store().await;
+        let a = s.upsert_user("sub-1", Some("Ann"), Some("a@x.org"), false).await.unwrap();
+        assert!(!a.is_owner);
+
+        let b = s.upsert_user("sub-1", None, None, true).await.unwrap();
+        assert_eq!(a.id, b.id, "same sub, same user");
+        assert!(b.is_owner);
+        assert_eq!(b.name.as_deref(), Some("Ann"), "a missing name doesn't erase the known one");
+        assert_eq!(b.email.as_deref(), Some("a@x.org"));
+
+        let c = s.upsert_user("sub-1", Some("Ann B"), None, false).await.unwrap();
+        assert!(c.is_owner, "a later ordinary login keeps the owner mark");
+        assert_eq!(c.name.as_deref(), Some("Ann B"));
+
+        assert_eq!(s.owner().await.unwrap().unwrap().id, a.id);
+        assert!(s.user_by_sub("nope").await.unwrap().is_none());
+        assert_eq!(s.user_by_id(&a.id).await.unwrap().unwrap().sub, "sub-1");
+    }
+
+    #[tokio::test]
+    async fn accounts_belong_to_their_user() {
+        let s = store().await;
+        let a = s.upsert_user("a", None, None, false).await.unwrap();
+        let b = s.upsert_user("b", None, None, false).await.unwrap();
+        assert!(s.account_for(&a.id).await.unwrap().is_none());
+
+        let acct = s.add_account(&a.id, "http://r/", "ann", "pw").await.unwrap();
+        assert_eq!(s.account_for(&a.id).await.unwrap().unwrap().id, acct.id);
+        assert!(s.account_for(&b.id).await.unwrap().is_none(), "b can't see a's account");
+    }
+
+    #[tokio::test]
+    async fn settings_round_trip() {
+        let s = store().await;
+        let u = s.upsert_user("a", None, None, false).await.unwrap();
+        assert!(s.settings(&u.id).await.unwrap().is_none());
+
+        let mut want = Settings {
+            timezone: chrono_tz::Pacific::Auckland,
+            location: Some(Location { latitude: -41.29, longitude: 174.78 }),
+            shortcuts: vec![Shortcut { name: "Mail".into(), url: "https://m.example/".into(), color: None }],
+        };
+        s.save_settings(&u.id, &want).await.unwrap();
+        assert_eq!(s.settings(&u.id).await.unwrap().unwrap(), want);
+
+        want.location = None;
+        want.shortcuts.clear();
+        s.save_settings(&u.id, &want).await.unwrap();
+        assert_eq!(s.settings(&u.id).await.unwrap().unwrap(), want);
+    }
+
+    #[tokio::test]
+    async fn deleting_a_user_removes_their_data() {
+        let s = store().await;
+        let u = s.upsert_user("a", None, None, false).await.unwrap();
+        s.add_account(&u.id, "http://r/", "ann", "pw").await.unwrap();
+        sqlx::query("DELETE FROM users WHERE id = $1").bind(&u.id).execute(s.pool()).await.unwrap();
+        assert!(s.account_for(&u.id).await.unwrap().is_none());
+    }
+}

@@ -2,7 +2,7 @@
 //! dentist at 3") or a pasted email or booking confirmation into events and
 //! tasks. Nothing is saved: the browser shows the result for the user to check.
 
-use axum::{Json, extract::State};
+use axum::Json;
 use chrono::TimeDelta;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -12,7 +12,7 @@ use crate::{
     edit::check_required,
     error::AppError,
     model::Local,
-    state::AppState,
+    state::UserState,
 };
 
 use super::{ai, calendar_lines, now_text};
@@ -104,7 +104,7 @@ fn schema() -> serde_json::Value {
 }
 
 pub async fn parse(
-    State(state): State<AppState>,
+    state: UserState,
     Json(req): Json<ParseRequest>,
 ) -> Result<Json<Parsed>, AppError> {
     let ai = ai(&state)?;

@@ -9,6 +9,16 @@ public_url = "http://localhost:8080"
 # IANA time zone everything is shown and written in.
 timezone = "Pacific/Auckland"
 
+# Where users, their calendar accounts, settings and login sessions are kept
+# (SQLite). Back it up: `sqlite3 calendar.db "VACUUM INTO 'backup.db'"`.
+# In the Docker image this is /data/calendar.db, on a volume.
+# [database]
+# path = "calendar.db"
+
+# The owner's calendar server. It is copied into the database as the owner's
+# account the first time it's needed (at startup if oidc.allowed_subject is set,
+# otherwise on their first login), and later changes here don't update it.
+# Optional: an account can instead be added to the database directly.
 [radicale]
 url = "http://127.0.0.1:5232"
 username = "dev"
@@ -20,7 +30,9 @@ password = "dev"
 issuer = "https://id.example.com"
 client_id = "replace-me"
 client_secret_file = "/run/secrets/oidc"    # or client_secret = "..."
-# Who may log in. Set at least one. A denied login logs the sub/email it saw.
+# The owner: who may log in, and who the Signal bot and public share links act
+# as. Set at least one. A denied login logs the sub/email it saw.
+# Other people can log in once they have a row in the database's `users` table.
 allowed_subject = ""
 # allowed_email = "you@example.com"         # only matches if email_verified is true
 

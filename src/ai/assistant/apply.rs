@@ -2,14 +2,14 @@
 //! It makes the same write the browser would, guarded by the same ETag, so a
 //! change made since the assistant looked at the item is refused.
 
-use crate::{api::write, error::AppError, state::AppState};
+use crate::{api::write, error::AppError, state::UserState};
 
 use super::{super::local_text, Action, propose::Change};
 
 impl Action {
     /// Make the change. Returns a note worth telling the user, if any
     /// (e.g. a repeating task's next date).
-    pub(crate) async fn apply(&self, state: &AppState) -> Result<Option<String>, AppError> {
+    pub(crate) async fn apply(&self, state: &UserState) -> Result<Option<String>, AppError> {
         let p = &self.proposal;
         let calendar = p.calendar.clone();
         let target = || -> Result<(String, &str), AppError> {

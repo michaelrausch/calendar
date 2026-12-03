@@ -16,7 +16,12 @@ pub struct Config {
     pub listen: SocketAddr,
     pub public_url: Url,
     pub timezone: Tz,
-    pub radicale: RadicaleConfig,
+    /// SQLite file holding users, their calendar accounts, settings and sessions.
+    pub database: DatabaseConfig,
+    /// A calendar server for the owner's account, created on their first login
+    /// (or at startup, when `oidc.allowed_subject` is set). Optional: the
+    /// owner's account can also be added to the database directly.
+    pub radicale: Option<RadicaleConfig>,
     pub oidc: OidcConfig,
     /// Where you are, for sunrise/sunset (the UI's theme follows the sun).
     pub location: Option<Location>,
@@ -58,7 +63,7 @@ pub struct AiConfig {
 pub const DEFAULT_AI_MODEL: &str = "claude-haiku-5-5";
 
 /// A quick link on the Today view.
-#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Shortcut {
     pub name: String,
     pub url: String,
@@ -66,11 +71,18 @@ pub struct Shortcut {
     pub color: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Location {
     pub latitude: f64,
     pub longitude: f64,
 }
+
+pub struct DatabaseConfig {
+    /// File path, or `:memory:` (tests).
+    pub path: String,
+}
+
+pub const DEFAULT_DATABASE_PATH: &str = "calendar.db";
 
 pub struct RadicaleConfig {
     /// Base URL of the Radicale server, always ending in `/`.
@@ -94,7 +106,9 @@ struct RawConfig {
     listen: String,
     public_url: String,
     timezone: String,
-    radicale: RawRadicale,
+    #[serde(default)]
+    database: RawDatabase,
+    radicale: Option<RawRadicale>,
     oidc: RawOidc,
     location: Option<RawLocation>,
     #[serde(default)]
@@ -176,6 +190,12 @@ impl Number {
     }
 }
 
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct RawDatabase {
+    path: Option<String>,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawRadicale {
@@ -242,15 +262,28 @@ impl RawConfig {
             )
         })?;
 
-        let mut radicale_url = Url::parse(&self.radicale.url).context("invalid radicale.url")?;
-        if !radicale_url.path().ends_with('/') {
-            radicale_url.set_path(&format!("{}/", radicale_url.path()));
-        }
-        let password = secret(
-            self.radicale.password,
-            self.radicale.password_file,
-            "radicale.password",
-        )?;
+        let radicale = match self.radicale {
+            Some(r) => {
+                let mut url = Url::parse(&r.url).context("invalid radicale.url")?;
+                if !url.path().ends_with('/') {
+                    url.set_path(&format!("{}/", url.path()));
+                }
+                Some(RadicaleConfig {
+                    url,
+                    username: r.username,
+                    password: secret(r.password, r.password_file, "radicale.password")?,
+                })
+            }
+            None => None,
+        };
+        let database = DatabaseConfig {
+            path: self
+                .database
+                .path
+                .map(|p| p.trim().to_owned())
+                .filter(|p| !p.is_empty())
+                .unwrap_or_else(|| DEFAULT_DATABASE_PATH.to_owned()),
+        };
         let client_secret = secret(
             self.oidc.client_secret,
             self.oidc.client_secret_file,
@@ -357,11 +390,8 @@ impl RawConfig {
             listen,
             public_url,
             timezone,
-            radicale: RadicaleConfig {
-                url: radicale_url,
-                username: self.radicale.username,
-                password,
-            },
+            database,
+            radicale,
             oidc: OidcConfig {
                 issuer: self.oidc.issuer,
                 client_id: self.oidc.client_id,
@@ -436,9 +466,30 @@ mod tests {
     fn parses_and_normalises() {
         let c = Config::from_parts(BASE, []).unwrap();
         assert_eq!(c.listen.to_string(), "127.0.0.1:8080");
-        assert_eq!(c.radicale.url.as_str(), "http://127.0.0.1:5232/radicale/");
+        assert_eq!(c.radicale.unwrap().url.as_str(), "http://127.0.0.1:5232/radicale/");
         assert_eq!(c.timezone, chrono_tz::Pacific::Auckland);
         assert_eq!(c.oidc.allowed_subject.as_deref(), Some("sub-1"));
+        assert_eq!(c.database.path, DEFAULT_DATABASE_PATH);
+    }
+
+    #[test]
+    fn radicale_and_database_are_optional_or_overridable() {
+        let no_radicale = BASE.replace(
+            "[radicale]\n        url = \"http://127.0.0.1:5232/radicale\"\n        username = \"me\"\n        password = \"pw\"\n",
+            "",
+        );
+        assert!(!no_radicale.contains("[radicale]"));
+        assert!(Config::from_parts(&no_radicale, []).unwrap().radicale.is_none());
+
+        let env = [
+            ("CALENDAR__DATABASE__PATH".to_string(), "/data/cal.db".to_string()),
+            ("CALENDAR__RADICALE__URL".to_string(), "http://r:5232".to_string()),
+            ("CALENDAR__RADICALE__USERNAME".to_string(), "u".to_string()),
+            ("CALENDAR__RADICALE__PASSWORD".to_string(), "p".to_string()),
+        ];
+        let c = Config::from_parts(&no_radicale, env).unwrap();
+        assert_eq!(c.database.path, "/data/cal.db");
+        assert_eq!(c.radicale.unwrap().username, "u");
     }
 
     #[test]

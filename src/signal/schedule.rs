@@ -9,7 +9,7 @@ use std::{collections::HashMap, time::Duration};
 
 use chrono::{NaiveDate, NaiveDateTime, NaiveTime, TimeDelta, Utc};
 
-use crate::{ai::Digest, api::read::load_events, events::Occurrence, model::Local, state::AppState};
+use crate::{ai::Digest, api::read::load_events, events::Occurrence, model::Local, state::{AppState, UserState}};
 
 use super::Outbox;
 
@@ -30,7 +30,11 @@ struct Daily {
 }
 
 pub(super) async fn run(state: AppState, outbox: Outbox, plan: Plan) {
-    let now = local_now(&state);
+    let tz = match state.owner_state().await {
+        Ok(owner) => owner.timezone,
+        Err(_) => state.default_timezone,
+    };
+    let now = local_now(tz);
     let mut daily: Vec<Daily> = [(Digest::Morning, plan.morning), (Digest::Night, plan.night)]
         .into_iter()
         .filter_map(|(which, at)| {
@@ -51,16 +55,24 @@ pub(super) async fn run(state: AppState, outbox: Outbox, plan: Plan) {
 
     loop {
         sleep_to_next_minute().await;
-        let now = local_now(&state);
+        // Everything is the owner's; wait quietly until they have an account.
+        let owner = match state.owner_state().await {
+            Ok(o) => o,
+            Err(e) => {
+                tracing::debug!(error = %e, "Signal schedule waiting for the owner's calendar account");
+                continue;
+            }
+        };
+        let now = local_now(owner.timezone);
         if let Some(minutes) = plan.remind_minutes {
-            remind(&state, &outbox, now, minutes, &mut reminded).await;
+            remind(&owner, &outbox, now, minutes, &mut reminded).await;
         }
         for d in &mut daily {
             let at = now.date().and_time(d.at);
             if d.last == Some(now.date()) || now < at || now >= at + LATE {
                 continue;
             }
-            if send_digest(&state, &outbox, d.which).await {
+            if send_digest(&owner, &outbox, d.which).await {
                 d.last = Some(now.date());
             }
         }
@@ -68,7 +80,7 @@ pub(super) async fn run(state: AppState, outbox: Outbox, plan: Plan) {
 }
 
 /// Whether it was sent.
-async fn send_digest(state: &AppState, outbox: &Outbox, which: Digest) -> bool {
+async fn send_digest(state: &UserState, outbox: &Outbox, which: Digest) -> bool {
     let Some(ai) = state.ai.as_ref() else {
         return false;
     };
@@ -93,7 +105,7 @@ async fn send_digest(state: &AppState, outbox: &Outbox, which: Digest) -> bool {
 
 /// Remind of timed events starting within `minutes`, each once.
 async fn remind(
-    state: &AppState,
+    state: &UserState,
     outbox: &Outbox,
     now: NaiveDateTime,
     minutes: u32,
@@ -171,8 +183,8 @@ fn reminder(now: NaiveDateTime, events: &[&Occurrence]) -> String {
         .join("\n")
 }
 
-fn local_now(state: &AppState) -> NaiveDateTime {
-    Utc::now().with_timezone(&state.timezone).naive_local()
+fn local_now(tz: chrono_tz::Tz) -> NaiveDateTime {
+    Utc::now().with_timezone(&tz).naive_local()
 }
 
 /// Sleep until just after the next minute starts.

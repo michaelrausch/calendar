@@ -10,7 +10,7 @@ People who already self-host, or want to, and who:
 
 - **run Radicale** (or plan to) and want a good web UI for it instead of a separate hosted calendar,
 - **use PocketID** (or are happy to add it) for passkey sign-in, so the app has no passwords of its own,
-- **want one person's calendar on their own server**: a login is accepted only from the PocketID user or email you allow in the config. It is not a multi-user or team calendar,
+- **want one person's calendar on their own server**: the owner (the PocketID user or email you allow in the config) can always log in. Other people can log in only if you add them to the database by hand (see [Storage and users](#storage-and-users)); there is no signup yet,
 - **might like AI help** with their schedule, but want it off by default, with the option to switch it on using their own Claude API key.
 
 You run it as one small container (a Rust binary that also serves the built web app) next to Radicale and PocketID, usually behind your existing reverse proxy.
@@ -43,6 +43,14 @@ You run it as one small container (a Rust binary that also serves the built web 
    docker compose up -d
    ```
    It listens on `http://localhost:4557`. Put it behind your reverse proxy and set `public_url` to the address you open in the browser. Cookies are marked Secure when that address is https.
+
+## Storage and users
+
+Users, their calendar accounts, settings and login sessions are kept in a SQLite file (`[database] path`, default `calendar.db`; `/data/calendar.db` on a volume in Docker). Logins therefore survive restarts. Back it up with `sqlite3 calendar.db "VACUUM INTO 'backup.db'"`.
+
+- The **owner** is created from the config. The `[radicale]` section is copied into the owner's calendar account the first time it's needed, and later edits to it don't change the saved account.
+- The **Signal bot** and **public share links** belong to the owner alone.
+- To let someone else in, insert a `users` row with their identity-provider subject and a `caldav_accounts` row (`user_id`, `url`, `username`, `password`). Each person sees only their own account.
 
 ## Running from source
 
@@ -116,7 +124,7 @@ Add an `[ai]` section to the config with a Claude API key (see `config.example.t
 | GET | `/auth/login` | Redirects to PocketID |
 | GET | `/auth/callback` | Where PocketID sends you back after login |
 | POST | `/auth/logout` | Needs the `X-Requested-With` header |
-| GET | `/api/me` | `{name, email, timezone}` |
+| GET | `/api/me` | `{name, email, timezone, location, shortcuts, ai, connected}`; `connected` is false until the user has a calendar account (other calendar routes then return 409) |
 | GET | `/api/calendars` | `[{id, name, color, description, components: ["event"\|"todo"], ctag}]` |
 | GET | `/api/events?start=&end=[&calendars=a,b]` | Occurrences with repeating events expanded, in the configured zone. Range up to 400 days. |
 | GET | `/api/todos?[calendars=a,b][&status=open\|all]` | Tasks, sorted by due date, then priority, then title |

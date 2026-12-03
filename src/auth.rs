@@ -44,6 +44,8 @@ pub struct Oidc {
 /// The logged-in user, stored in the session and added to API requests.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct User {
+    /// Our id for them (`users.id`), not the identity provider's.
+    pub id: String,
     pub sub: String,
     pub name: Option<String>,
     pub email: Option<String>,
@@ -196,7 +198,10 @@ async fn callback(
 
     let sub = claims.subject().as_str();
     let email = claims.email().map(|e| e.as_str());
-    if !oidc.is_allowed(sub, email, claims.email_verified()) {
+    // The owner matches the config; anyone else must already have been added
+    // to the database.
+    let is_owner = oidc.is_allowed(sub, email, claims.email_verified());
+    if !is_owner && state.store.user_by_sub(sub).await?.is_none() {
         // Logged so the owner can find the values to put in allowed_subject / allowed_email.
         tracing::warn!(sub, email, email_verified = ?claims.email_verified(), "login denied: user not allowed");
         return Ok((
@@ -206,15 +211,22 @@ async fn callback(
             .into_response());
     }
 
+    let name = claims
+        .name()
+        .and_then(|n| n.get(None))
+        .map(|n| n.as_str().to_owned());
+    let row = state
+        .store
+        .upsert_user(sub, name.as_deref(), email, is_owner)
+        .await?;
+    state.seed_owner(&row).await?;
     let user = User {
+        id: row.id,
         sub: sub.to_owned(),
-        name: claims
-            .name()
-            .and_then(|n| n.get(None))
-            .map(|n| n.as_str().to_owned()),
-        email: email.map(str::to_owned),
+        name: row.name,
+        email: row.email,
     };
-    tracing::info!(sub, "user logged in");
+    tracing::info!(sub, user = %user.id, "user logged in");
     session.cycle_id().await?; // prevent session fixation
     session.insert(USER_KEY, user).await?;
     Ok(Redirect::to("/").into_response())

@@ -5,12 +5,12 @@
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
-use axum::{Json, extract::State};
+use axum::Json;
 use chrono_tz::Tz;
 use serde_json::Value;
 use tokio::sync::Mutex;
 
-use crate::{config::Location, error::AppError, state::AppState};
+use crate::{config::Location, error::AppError, state::UserState};
 
 const TTL: Duration = Duration::from_secs(600);
 const FORECAST: &str = "https://api.open-meteo.com/v1/forecast";
@@ -74,7 +74,7 @@ impl Weather {
 
 /// Open-Meteo's forecast JSON as is: `current`, `hourly` and `daily` blocks,
 /// with times as local wall-clock strings in the configured zone.
-pub async fn weather(State(state): State<AppState>) -> Result<Json<Value>, AppError> {
+pub async fn weather(state: UserState) -> Result<Json<Value>, AppError> {
     state.weather.forecast().await.map(Json)
 }
 

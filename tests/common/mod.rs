@@ -150,10 +150,23 @@ pub fn multistatus(body: &str) -> ResponseTemplate {
 }
 
 pub fn config(oidc_issuer: &str, radicale_url: &str, user: &str, password: &str) -> Config {
+    config_at(":memory:", oidc_issuer, radicale_url, user, password)
+}
+
+/// [`config`] with the database at `db_path` (`:memory:` for a private one).
+pub fn config_at(
+    db_path: &str,
+    oidc_issuer: &str,
+    radicale_url: &str,
+    user: &str,
+    password: &str,
+) -> Config {
     let toml = format!(
         r#"
         public_url = "http://localhost:8080/"
         timezone = "Pacific/Auckland"
+        [database]
+        path = "{db_path}"
         [radicale]
         url = "{radicale_url}"
         username = "{user}"
@@ -170,6 +183,15 @@ pub fn config(oidc_issuer: &str, radicale_url: &str, user: &str, password: &str)
 
 pub async fn state(oidc_issuer: &str, radicale_url: &str) -> AppState {
     AppState::new(&config(oidc_issuer, radicale_url, "me", "pw"))
+        .await
+        .unwrap()
+}
+
+/// The owner's view of [`state`]: their calendar account is made from the config.
+pub async fn owner_state(oidc_issuer: &str, radicale_url: &str) -> calendar::state::UserState {
+    state(oidc_issuer, radicale_url)
+        .await
+        .owner_state()
         .await
         .unwrap()
 }
