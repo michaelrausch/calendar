@@ -37,18 +37,40 @@ use self::{
 };
 use crate::{
     caldav,
+    error::AppError,
     ical::{self, Component},
     state::{AppState, UserState},
 };
 
-/// Share links carry no user, so for now they open the owner's calendar. They
-/// get a per-link record (naming whose event it is) when users can bring their
-/// own accounts.
-async fn owner(state: &AppState) -> Result<UserState, Problem> {
-    state.owner_state().await.map_err(|e| {
-        tracing::error!(error = %e, "no owner account to open a shared event from");
+/// Whose calendar a share link opens. The link names only the calendar, the
+/// event and a secret token, so the `shares` table says which user made it. Links
+/// made before that table existed have no row; they are the owner's.
+async fn locate(state: &AppState, calendar: &str, stem: &str, token: &str) -> Result<UserState, Problem> {
+    if !well_formed(token) {
+        return Err(Problem::Gone);
+    }
+    let server_error = |what: &str, e: &dyn std::fmt::Display| {
+        tracing::error!(error = %e, "{what}");
         Problem::Server
-    })
+    };
+    let user = match state.store.share(token).await {
+        Ok(Some(share)) => {
+            // The link must name the item the token was made for.
+            let stem_of = |r: &str| r.strip_suffix(".ics").unwrap_or(r).to_owned();
+            if share.calendar != calendar || stem_of(&share.resource) != stem {
+                return Err(Problem::Gone);
+            }
+            state.user_state(&share.user_id).await
+        }
+        Ok(None) => state.owner_state().await,
+        Err(e) => return Err(server_error("looking up a share link", &e)),
+    };
+    match user {
+        Ok(user) => Ok(user),
+        // Their calendar account is gone, so the event is too.
+        Err(AppError::NotConnected(_)) => Err(Problem::Gone),
+        Err(e) => Err(server_error("opening the calendar of a shared event", &e)),
+    }
 }
 
 pub fn router() -> Router<AppState> {
@@ -88,7 +110,7 @@ async fn download(
     State(state): State<AppState>,
     Path((calendar, stem, token)): Path<(String, String, String)>,
 ) -> Response {
-    let state = match owner(&state).await {
+    let state = match locate(&state, &calendar, &stem, &token).await {
         Ok(s) => s,
         Err(p) => return problem_page(p),
     };
@@ -115,7 +137,7 @@ async fn page(
     State(state): State<AppState>,
     Path((calendar, stem, token)): Path<(String, String, String)>,
 ) -> Response {
-    let state = match owner(&state).await {
+    let state = match locate(&state, &calendar, &stem, &token).await {
         Ok(s) => s,
         Err(p) => return problem_page(p),
     };

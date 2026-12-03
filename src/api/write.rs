@@ -146,6 +146,8 @@ async fn share_event(
         crate::share::add_token(cal).ok_or_else(|| EditError("this item has no event to share".into()))
     })
     .await?;
+    // The public link carries no user; this is how it finds whose calendar to open.
+    state.store.add_share(&state.user_id, &token, &saved.calendar, &saved.resource).await?;
     let url = crate::share::share_path(&saved.calendar, &saved.resource, &token);
     tracing::info!(calendar = %saved.calendar, resource = %saved.resource, "event shared");
     Ok(Json(Shared { saved, url }))
@@ -163,6 +165,7 @@ async fn unshare_event(
         Ok(())
     })
     .await?;
+    state.store.remove_shares(&state.user_id, &saved.calendar, &saved.resource).await?;
     Ok(Json(saved))
 }
 

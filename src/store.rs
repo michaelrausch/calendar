@@ -58,6 +58,14 @@ struct StoredAccount {
     password: String,
 }
 
+/// Whose event a public share link opens.
+#[derive(Debug, Clone, PartialEq, Eq, FromRow)]
+pub struct ShareRow {
+    pub user_id: String,
+    pub calendar: String,
+    pub resource: String,
+}
+
 /// What a person can set for themselves.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
@@ -290,6 +298,54 @@ impl Store {
         })
     }
 
+    // ---- shares ----
+
+    /// Record that `token` opens the user's `calendar`/`resource`. Sharing the
+    /// same item again keeps its token, so this is safe to repeat.
+    pub async fn add_share(
+        &self,
+        user_id: &str,
+        token: &str,
+        calendar: &str,
+        resource: &str,
+    ) -> anyhow::Result<()> {
+        sqlx::query(
+            "INSERT INTO shares (token, user_id, calendar, resource, created_at) \
+             VALUES ($1, $2, $3, $4, $5) \
+             ON CONFLICT (token) DO UPDATE SET calendar = excluded.calendar, resource = excluded.resource \
+             WHERE shares.user_id = excluded.user_id",
+        )
+        .bind(token)
+        .bind(user_id)
+        .bind(calendar)
+        .bind(resource)
+        .bind(Utc::now().timestamp())
+        .execute(&self.pool)
+        .await
+        .context("saving the share link")?;
+        Ok(())
+    }
+
+    pub async fn share(&self, token: &str) -> anyhow::Result<Option<ShareRow>> {
+        sqlx::query_as("SELECT user_id, calendar, resource FROM shares WHERE token = $1")
+            .bind(token)
+            .fetch_optional(&self.pool)
+            .await
+            .context("looking up a share link")
+    }
+
+    /// Forget the links for one of the user's items (it was unshared).
+    pub async fn remove_shares(&self, user_id: &str, calendar: &str, resource: &str) -> anyhow::Result<()> {
+        sqlx::query("DELETE FROM shares WHERE user_id = $1 AND calendar = $2 AND resource = $3")
+            .bind(user_id)
+            .bind(calendar)
+            .bind(resource)
+            .execute(&self.pool)
+            .await
+            .context("removing the share link")?;
+        Ok(())
+    }
+
     // ---- settings ----
 
     /// The user's saved settings, if they have any.
@@ -460,6 +516,33 @@ mod tests {
         assert!(s.delete_accounts(&u.id).await.unwrap());
         assert!(!s.delete_accounts(&u.id).await.unwrap(), "nothing left to delete");
         assert!(s.account_for(&u.id).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn share_links_belong_to_one_user() {
+        let s = store().await;
+        let a = s.upsert_user("a", None, None, false).await.unwrap();
+        let b = s.upsert_user("b", None, None, false).await.unwrap();
+
+        s.add_share(&a.id, "tok", "work", "abc.ics").await.unwrap();
+        s.add_share(&a.id, "tok", "work", "abc.ics").await.unwrap(); // again: fine
+        let row = s.share("tok").await.unwrap().unwrap();
+        assert_eq!((row.user_id.as_str(), row.calendar.as_str(), row.resource.as_str()), (a.id.as_str(), "work", "abc.ics"));
+        assert!(s.share("nope").await.unwrap().is_none());
+
+        // Someone else can't take over a token, nor remove the owner's link.
+        s.add_share(&b.id, "tok", "mine", "x.ics").await.unwrap();
+        assert_eq!(s.share("tok").await.unwrap().unwrap().user_id, a.id);
+        s.remove_shares(&b.id, "work", "abc.ics").await.unwrap();
+        assert!(s.share("tok").await.unwrap().is_some());
+
+        s.remove_shares(&a.id, "work", "abc.ics").await.unwrap();
+        assert!(s.share("tok").await.unwrap().is_none());
+
+        // Deleting the user takes their links with them.
+        s.add_share(&a.id, "t2", "work", "abc.ics").await.unwrap();
+        sqlx::query("DELETE FROM users WHERE id = $1").bind(&a.id).execute(s.pool()).await.unwrap();
+        assert!(s.share("t2").await.unwrap().is_none());
     }
 
     #[tokio::test]

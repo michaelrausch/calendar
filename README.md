@@ -60,7 +60,8 @@ Users, their calendar accounts, settings and login sessions are kept in a SQLite
 - Calendar-server passwords are **encrypted** in the database with `security.encryption_key` (generate one with `openssl rand -base64 32`). Keep the key with your backups but apart from the database file.
 - Servers other than the owner's must be on the public internet (see `security.allow_private_hosts`), so nobody can aim the server at your private network.
 - The **owner** is created from the config (`[owner]`). The `[radicale]` section is copied into the owner's calendar account the first time it's needed, and later edits to it don't change the saved account.
-- The **Signal bot** and **public share links** belong to the owner alone.
+- The **Signal bot** belongs to the owner alone.
+- **Public share links** open the calendar of whoever made them: sharing records the link in the database's `shares` table. Links made before that table existed (by the owner) keep working.
 - With `signups = true`, anyone who signs in with a verified email gets a `users` row automatically. They have no calendar account until they connect one (not built yet), so for now they can sign in but see nothing.
 - Otherwise, to let someone else in, insert a `users` row with their identity-provider subject and a `caldav_accounts` row (`user_id`, `url`, `username`, `password`). Each person sees only their own account.
 
