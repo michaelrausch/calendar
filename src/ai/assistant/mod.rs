@@ -310,8 +310,8 @@ async fn run(
     channel: Channel,
     conv: &mut Conversation,
 ) -> Result<(String, Vec<Action>), AppError> {
-    let system = tools::system(state.timezone.name(), channel);
-    let definitions = tools::definitions();
+    let system = tools::system(state.timezone.name(), channel, state.tasks);
+    let definitions = tools::definitions(state.tasks);
     let mut actions = Vec::new();
     let mut said = Vec::new();
 
@@ -386,6 +386,9 @@ async fn call(
     name: &str,
     input: &Value,
 ) -> Result<Output, String> {
+    if !state.tasks && (name.ends_with("_todo") || name.ends_with("_todos")) {
+        return Err(format!("unknown tool {name}"));
+    }
     if let Some(out) = tools::read(state, &mut conv.seen, name, input).await {
         return out.map(Output::Text);
     }

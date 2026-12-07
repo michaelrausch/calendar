@@ -65,6 +65,9 @@
 	let editingTask = $state<Todo | null>(null);
 	/** The AI features (`[ai]` in the server config). */
 	const ai = $derived(!!me?.ai);
+	/** Tasks can be switched off in the server's config. */
+	const tasksOn = $derived(me?.tasks !== false);
+	const tasksShown = $derived(tasksOn && showTasks);
 	/** Several events or tasks read from a description in the event editor, to review. */
 	let reviewing = $state<Parsed | null>(null);
 	let assistant = $state<ReturnType<typeof Assistant>>();
@@ -223,6 +226,7 @@
 	}
 
 	async function loadTodos() {
+		if (!tasksOn) return;
 		try {
 			await todos.load();
 			// The calendar shows due tasks as chips.
@@ -386,11 +390,13 @@
 			<button type="button" class="icon" title="Refresh (R)" aria-label="Refresh" onclick={refresh}>
 				<svg viewBox="0 0 16 16"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2.5v3h-3" /></svg>
 			</button>
-			<button type="button" class="btn" class:active={showTasks} onclick={toggleTasks}>
-				<svg viewBox="0 0 16 16"><path d="m3 8.5 3 3 7-7" /></svg>
-				Tasks
-				{#if todos.openCount}<span class="badge">{todos.openCount}</span>{/if}
-			</button>
+			{#if tasksOn}
+				<button type="button" class="btn" class:active={showTasks} onclick={toggleTasks}>
+					<svg viewBox="0 0 16 16"><path d="m3 8.5 3 3 7-7" /></svg>
+					Tasks
+					{#if todos.openCount}<span class="badge">{todos.openCount}</span>{/if}
+				</button>
+			{/if}
 			{#if me}
 				<div class="user">
 					<span class="avatar" title={me.email ?? ''}>{initials}</span>
@@ -406,7 +412,7 @@
 			</div>
 		{/if}
 
-		<div class="main" class:with-tasks={showTasks}>
+		<div class="main" class:with-tasks={tasksShown}>
 			<aside class="sidebar panel" class:open={showSidebar}>
 				{#if me && !showToday}
 					<TodayCard
@@ -436,13 +442,15 @@
 					isVisible={calendars.isVisible}
 					ontoggle={toggle}
 				/>
-				<CalendarList
-					title="Task lists"
-					calendars={calendars.taskOnly}
-					{colorOf}
-					isVisible={calendars.isVisible}
-					ontoggle={toggle}
-				/>
+				{#if tasksOn}
+					<CalendarList
+						title="Task lists"
+						calendars={calendars.taskOnly}
+						{colorOf}
+						isVisible={calendars.isVisible}
+						ontoggle={toggle}
+					/>
+				{/if}
 				{#if me}<p class="tz">Times shown in {me.timezone.replaceAll('_', ' ')}</p>{/if}
 			</aside>
 
@@ -488,7 +496,7 @@
 				{/if}
 			</section>
 
-			{#if showTasks}
+			{#if tasksShown}
 				<aside class="tasks panel">
 					<TaskList
 						todos={todos.items}

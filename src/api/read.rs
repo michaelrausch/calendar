@@ -40,6 +40,8 @@ struct Me {
     shortcuts: Vec<crate::config::Shortcut>,
     /// Whether the AI features are configured.
     ai: bool,
+    /// Whether tasks are enabled; when false the UI hides them.
+    tasks: bool,
 }
 
 async fn me(State(state): State<AppState>, Extension(user): Extension<User>) -> Json<Me> {
@@ -50,6 +52,7 @@ async fn me(State(state): State<AppState>, Extension(user): Extension<User>) -> 
         location: state.location,
         shortcuts: state.shortcuts.clone(),
         ai: state.ai.is_some(),
+        tasks: state.tasks,
     })
 }
 

@@ -11,6 +11,8 @@ export interface Me {
 	shortcuts?: Shortcut[];
 	/** The AI features are configured (`[ai]`). */
 	ai?: boolean;
+	/** Tasks are enabled (`tasks` in the config); `false` hides them everywhere. */
+	tasks?: boolean;
 }
 
 export interface Shortcut {

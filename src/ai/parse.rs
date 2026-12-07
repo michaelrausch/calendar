@@ -110,11 +110,16 @@ pub async fn parse(
     let ai = ai(&state)?;
     check_required(&req.text, MAX_TEXT, "the text")?;
     let calendars = state.caldav.list_calendars().await?;
+    let task_lists = if state.tasks {
+        format!("Task lists:\n{}\n\n", calendar_lines(&calendars, ComponentKind::Todo))
+    } else {
+        "Tasks are turned off: put everything in events.\n\n".to_owned()
+    };
     let prompt = format!(
-        "Now: {}\n\nEvent calendars:\n{}\n\nTask lists:\n{}\n\n<text>\n{}\n</text>",
+        "Now: {}\n\nEvent calendars:\n{}\n\n{}<text>\n{}\n</text>",
         now_text(state.timezone),
         calendar_lines(&calendars, ComponentKind::Event),
-        calendar_lines(&calendars, ComponentKind::Todo),
+        task_lists,
         req.text.trim()
     );
     let parsed: Parsed = ai.claude.json("parse", SYSTEM, prompt, schema(), "low").await?;

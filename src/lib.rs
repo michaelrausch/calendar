@@ -21,7 +21,7 @@ pub mod weather;
 use axum::{
     Router,
     http::{HeaderName, HeaderValue, header},
-    middleware::from_fn,
+    middleware::{from_fn, from_fn_with_state},
     routing::get,
 };
 use tower_http::{set_header::SetResponseHeaderLayer, trace::TraceLayer};
@@ -40,7 +40,9 @@ pub fn app(state: AppState) -> Router {
         .with_same_site(SameSite::Lax)
         .with_expiry(Expiry::OnInactivity(Duration::days(30)));
 
-    let api = api::router().route_layer(from_fn(auth::require_user));
+    let api = api::router()
+        .route_layer(from_fn_with_state(state.clone(), api::require_tasks))
+        .route_layer(from_fn(auth::require_user));
 
     Router::new()
         .nest("/api", api)
