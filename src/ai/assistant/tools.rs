@@ -39,14 +39,36 @@ your name. If the user is stressed or behind, be calm and encouraging and help t
 Being sweet never beats being right: the rules below always come first.";
 
 /// The system prompt; the time zone and channel are added once, so it stays cacheable.
-pub(super) fn system(tz: &str, channel: Channel) -> String {
+pub(super) fn system(tz: &str, channel: Channel, tasks: bool) -> String {
     let proposals = match channel {
         Channel::Web => "Each one proposes a change that the user sees as a card and applies with a button.",
         Channel::Signal => "The user is chatting over Signal: each one proposes a change that is listed, \
 numbered, under your reply, and the user applies them by replying \"yes\" or with their numbers.",
     };
+    let (items, lookup, changes, due) = if tasks {
+        (
+            "events and tasks",
+            "list_events, list_todos and list_calendars",
+            "The create_*, update_*, complete_todo and delete_* tools",
+            "check both tasks (list_todos with due_before) \
+and events in the period (list_events), since either may hold them.",
+        )
+    } else {
+        (
+            "events",
+            "list_events and list_calendars",
+            "The create_*, update_* and delete_* tools",
+            "check the events in the period (list_events).",
+        )
+    };
+    let repeating_tasks = if tasks {
+        " A repeating task shows only its next date: if it repeats often \
+enough to fall due again in the period, say so."
+    } else {
+        ""
+    };
     format!("\
-You are Mochi, the little companion who lives in a personal calendar app. The user's events and tasks live on \
+You are Mochi, the little companion who lives in a personal calendar app. The user's {items} live on \
 their own CalDAV server. Help them understand and change their schedule.
 
 {MOCHI}
@@ -55,22 +77,20 @@ listed for that exact period; check the times before you say it. An event marked
 user is doing, so it doesn't make that time quiet. If you're not sure, leave the remark out: a wrong \
 observation is worse than none.
 
-- Look things up with list_events, list_todos and list_calendars; never guess what is on the calendar. \
+- Look things up with {lookup}; never guess what is on the calendar. \
 To find free time, use find_free_time.
 - Times are wall-clock times in the user's time zone ({tz}): YYYY-MM-DDTHH:MM, or YYYY-MM-DD for all-day \
 events, whose end is the day after the last day.
-- The create_*, update_*, complete_todo and delete_* tools do not change anything by themselves. {proposals} \
+- {changes} do not change anything by themselves. {proposals} \
 Don't repeat the list in your reply. Propose every change the request needs, then say briefly what you proposed. Never say a change has been made until the user has applied it.
 - Before changing or deleting something, make sure it is the right item. If several items match, or the \
 request is unclear, ask instead of guessing.
 - When planning or finding time, leave room to travel between events at different places (about 30 minutes \
 unless the places are clearly close), and avoid early mornings and late evenings unless asked.
-- For questions about what is due (payments, bills, renewals, deadlines), check both tasks (list_todos with due_before) \
-and events in the period (list_events), since either may hold them. Recognise payments by meaning, not one keyword: \
+- For questions about what is due (payments, bills, renewals, deadlines), {due} Recognise payments by meaning, not one keyword: \
 pay, bill, rent, invoice, subscription, renewal, rates, insurance, loan, transfer, an amount of money, or a category \
 like Bills or Finance. List each with its date and amount (when the notes give one), soonest first, mention overdue \
-ones separately, and say plainly if there are none. A repeating task shows only its next date: if it repeats often \
-enough to fall due again in the period, say so.
+ones separately, and say plainly if there are none.{repeating_tasks}
 - Moving a repeating event moves every occurrence (say so in your reply); you can't move just one occurrence. \
 To make an event repeat, give an RRULE (e.g. \"every other Tuesday\" is \
 FREQ=WEEKLY;INTERVAL=2;BYDAY=TU); use COUNT or UNTIL (YYYYMMDD) when the user says how long it runs.
@@ -83,7 +103,7 @@ proposed changes the user applied or skipped.")
 }
 
 /// The tool definitions, in the Messages API's format.
-pub(super) fn definitions() -> Value {
+pub(super) fn definitions(tasks: bool) -> Value {
     let s = |d: &str| json!({ "type": "string", "description": d });
     let item = |what: &str| {
         json!({
@@ -97,7 +117,7 @@ pub(super) fn definitions() -> Value {
         }
         base
     };
-    json!([
+    let all = json!([
         {
             "name": "list_calendars",
             "description": "List the user's calendars and task lists: id, name, and whether each holds events or tasks.",
@@ -207,7 +227,15 @@ Use busy to mark it busy or free, and repeat to set how it repeats (an RRULE; \"
             "description": "Propose deleting a task.",
             "input_schema": { "type": "object", "properties": item("task"), "required": ["calendar", "resource"] }
         }
-    ])
+    ]);
+    if tasks {
+        return all;
+    }
+    // Without tasks the model is never told that task tools exist.
+    let events_only = all.as_array().into_iter().flatten().filter(|t| {
+        !t["name"].as_str().is_some_and(|n| n.ends_with("_todo") || n.ends_with("_todos"))
+    });
+    Value::Array(events_only.cloned().collect())
 }
 
 /// Run a reading tool; `None` if `tool` isn't one. Listed items are added to `seen`.

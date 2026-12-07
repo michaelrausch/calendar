@@ -77,6 +77,8 @@ pub struct CalDavClient {
     username: String,
     password: String,
     home: OnceCell<Url>,
+    /// When false, task lists are hidden and never queried.
+    tasks: bool,
 }
 
 const PROPFIND: &[u8] = b"PROPFIND";
@@ -112,7 +114,14 @@ impl CalDavClient {
             username,
             password,
             home: OnceCell::new(),
+            tasks: true,
         })
+    }
+
+    /// Turn tasks off: task lists are left out of [`Self::list_calendars`] and never queried.
+    pub fn with_tasks(mut self, enabled: bool) -> Self {
+        self.tasks = enabled;
+        self
     }
 
     /// The calendar home collection, discovered once and cached.
@@ -145,8 +154,9 @@ impl CalDavClient {
                     .href()
                     .map(str::to_owned)
             });
+        // iCloud answers with an absolute URL on a sharded host (`pNN-caldav.icloud.com`).
         let home = match home {
-            Some(href) => self.resolve(&href)?,
+            Some(href) => self.resolve_in(&principal, &href)?,
             None => principal,
         };
         tracing::info!(%home, "discovered calendar home");
@@ -164,14 +174,21 @@ impl CalDavClient {
             if !is_calendar {
                 continue;
             }
-            calendars.push(self.calendar_from_response(r)?);
+            let mut calendar = self.calendar_from_response(&home, r)?;
+            if !self.tasks {
+                calendar.components.retain(|c| *c != ComponentKind::Todo);
+                if calendar.components.is_empty() {
+                    continue;
+                }
+            }
+            calendars.push(calendar);
         }
         calendars.sort_by_key(|c| c.name.to_lowercase());
         Ok(calendars)
     }
 
-    fn calendar_from_response(&self, r: &DavResponse) -> Result<Calendar, Error> {
-        let url = self.resolve(&r.href)?;
+    fn calendar_from_response(&self, home: &Url, r: &DavResponse) -> Result<Calendar, Error> {
+        let url = self.resolve_in(home, &r.href)?;
         let id = url
             .path_segments()
             .and_then(|mut s| s.rfind(|seg| !seg.is_empty()))
@@ -253,7 +270,7 @@ impl CalDavClient {
             return Err(Error::NotFound);
         }
         let home = self.calendar_home().await?;
-        self.resolve(&format!("{}{id}/", home.path()))
+        self.resolve_in(&with_trailing_slash(home), &format!("{id}/"))
     }
 
     /// URL of one `.ics` resource in a calendar.
@@ -262,7 +279,7 @@ impl CalDavClient {
             return Err(Error::NotFound);
         }
         let cal = self.calendar_url(calendar).await?;
-        self.resolve(&format!("{}{resource}", cal.path()))
+        self.resolve_in(&cal, resource)
     }
 
     pub async fn get_object(
@@ -346,6 +363,9 @@ impl CalDavClient {
         component: ComponentKind,
         range: Option<(DateTime<Utc>, DateTime<Utc>)>,
     ) -> Result<Vec<CalendarObject>, Error> {
+        if component == ComponentKind::Todo && !self.tasks {
+            return Ok(Vec::new());
+        }
         let url = self.calendar_url(calendar_id).await?;
         let comp = component.ical_name();
         let time_range = range
@@ -369,7 +389,7 @@ impl CalDavClient {
             .into_iter()
             .filter_map(|r| {
                 let data = r.prop_text(CALDAV, "calendar-data")?.to_owned();
-                let href = self.resolve(&r.href).ok()?;
+                let href = self.resolve_in(&url, &r.href).ok()?;
                 let resource = href.path_segments()?.rfind(|s| !s.is_empty())?.to_owned();
                 Some(CalendarObject {
                     resource,
@@ -380,20 +400,47 @@ impl CalDavClient {
             .collect())
     }
 
-    /// Resolve an href from the server against the base URL, refusing to
-    /// follow it to a different origin (we only ever send credentials to Radicale).
+    /// Resolve an href from the server against the base URL.
     fn resolve(&self, href: &str) -> Result<Url, Error> {
-        let url = self
-            .base
+        self.resolve_in(&self.base, href)
+    }
+
+    /// Resolve an href against the URL it was returned for, refusing to follow it
+    /// to another server (we only ever send credentials to the one we were given).
+    fn resolve_in(&self, from: &Url, href: &str) -> Result<Url, Error> {
+        let url = from
             .join(href)
             .map_err(|e| Error::Protocol(format!("bad href {href:?}: {e}")))?;
-        if url.origin() != self.base.origin() {
+        if !same_server(&self.base, &url) {
             return Err(Error::Protocol(format!(
                 "href {href:?} points outside the calendar server"
             )));
         }
         Ok(url)
     }
+}
+
+/// Whether we may send credentials to `url`: the same origin as `base`, or, for
+/// iCloud, another `*.icloud.com` host over https (it shards accounts across
+/// `pNN-caldav.icloud.com`, and says so in the calendar home it returns).
+fn same_server(base: &Url, url: &Url) -> bool {
+    if url.origin() == base.origin() {
+        return true;
+    }
+    let icloud = |u: &Url| {
+        u.scheme() == "https"
+            && u.host_str()
+                .is_some_and(|h| h == "icloud.com" || h.ends_with(".icloud.com"))
+    };
+    icloud(base) && icloud(url)
+}
+
+fn with_trailing_slash(url: &Url) -> Url {
+    let mut url = url.clone();
+    if !url.path().ends_with('/') {
+        url.set_path(&format!("{}/", url.path()));
+    }
+    url
 }
 
 /// Precondition for a write, guarding against lost updates.
@@ -480,5 +527,67 @@ mod tests {
         .unwrap();
         assert!(c.resolve("/u/cal/").is_ok());
         assert!(c.resolve("https://evil.example/u/").is_err());
+    }
+
+    fn icloud() -> CalDavClient {
+        CalDavClient::new(
+            "https://caldav.icloud.com/".parse().unwrap(),
+            "me@icloud.com".into(),
+            "app-password".into(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn follows_icloud_to_its_sharded_host() {
+        let c = icloud();
+        let home = c
+            .resolve_in(
+                &"https://caldav.icloud.com/123/principal/".parse().unwrap(),
+                "https://p12-caldav.icloud.com:443/123/calendars/",
+            )
+            .unwrap();
+        assert_eq!(home.as_str(), "https://p12-caldav.icloud.com/123/calendars/");
+        // Relative hrefs stay on the host they were returned for.
+        assert_eq!(
+            c.resolve_in(&home, "/123/calendars/abc/").unwrap().as_str(),
+            "https://p12-caldav.icloud.com/123/calendars/abc/"
+        );
+        // But never to anywhere else, nor over plain http, nor to a look-alike.
+        for bad in [
+            "https://evil.example/123/",
+            "http://p12-caldav.icloud.com/123/",
+            "https://icloud.com.evil.example/123/",
+            "https://notricloud.com/123/",
+        ] {
+            assert!(c.resolve_in(&home, bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn other_servers_never_follow_to_icloud() {
+        let c = CalDavClient::new(
+            "https://radicale.example/".parse().unwrap(),
+            "u".into(),
+            "p".into(),
+        )
+        .unwrap();
+        assert!(c.resolve("https://p12-caldav.icloud.com/123/").is_err());
+    }
+
+    #[tokio::test]
+    async fn builds_item_urls_on_the_discovered_home() {
+        let c = icloud();
+        c.home
+            .set("https://p12-caldav.icloud.com/123/calendars".parse().unwrap())
+            .unwrap();
+        assert_eq!(
+            c.calendar_url("home").await.unwrap().as_str(),
+            "https://p12-caldav.icloud.com/123/calendars/home/"
+        );
+        assert_eq!(
+            c.object_url("home", "e1.ics").await.unwrap().as_str(),
+            "https://p12-caldav.icloud.com/123/calendars/home/e1.ics"
+        );
     }
 }

@@ -32,6 +32,10 @@ You run it as one small container (a Rust binary that also serves the built web 
 - **Docker**, or Rust and Node.js to build it yourself.
 - Optional: a **Claude API key** for the AI features.
 
+## Using iCloud Calendar instead of Radicale
+
+The CalDAV client also works with iCloud. Set `radicale.url = "https://caldav.icloud.com"`, `username` to your Apple ID email and `password` to an [app-specific password](https://support.apple.com/102654), and set `tasks = false` (iCloud Reminders aren't supported). `tasks = false` hides tasks everywhere: the task panel and lists, the task API routes, and the AI's task tools. It is `true` by default. Only `*.icloud.com` hosts over https are followed when iCloud points to its sharded servers.
+
 ## Deploying with Docker
 
 1. **Create a client in PocketID.** Make an OIDC client with the callback URL `<public_url>/auth/callback`, and copy its client ID and secret.

@@ -26,6 +26,8 @@ pub struct Config {
     pub ai: Option<AiConfig>,
     /// The Signal bot (needs `ai`); off without it.
     pub signal: Option<SignalConfig>,
+    /// Whether tasks are used at all (`tasks = false` hides them everywhere).
+    pub tasks: bool,
 }
 
 /// A signal-cli-rest-api linked to the user's own number.
@@ -101,6 +103,28 @@ struct RawConfig {
     shortcut: Vec<RawShortcut>,
     ai: Option<RawAi>,
     signal: Option<RawSignal>,
+    tasks: Option<Flag>,
+}
+
+/// A boolean from TOML, or a string from an environment override.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Flag {
+    Bool(bool),
+    Text(String),
+}
+
+impl Flag {
+    fn get(&self, what: &str) -> Result<bool> {
+        match self {
+            Flag::Bool(b) => Ok(*b),
+            Flag::Text(t) => match t.trim().to_ascii_lowercase().as_str() {
+                "true" | "1" | "yes" | "on" => Ok(true),
+                "false" | "0" | "no" | "off" => Ok(false),
+                _ => bail!("{what} must be true or false"),
+            },
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -349,7 +373,13 @@ impl RawConfig {
             None => None,
         };
 
+        let tasks = match &self.tasks {
+            Some(f) => f.get("tasks")?,
+            None => true,
+        };
+
         Ok(Config {
+            tasks,
             ai,
             signal,
             location,
@@ -439,6 +469,17 @@ mod tests {
         assert_eq!(c.radicale.url.as_str(), "http://127.0.0.1:5232/radicale/");
         assert_eq!(c.timezone, chrono_tz::Pacific::Auckland);
         assert_eq!(c.oidc.allowed_subject.as_deref(), Some("sub-1"));
+    }
+
+    #[test]
+    fn tasks_flag() {
+        assert!(Config::from_parts(BASE, []).unwrap().tasks);
+        let off = format!("tasks = false\n{BASE}");
+        assert!(!Config::from_parts(&off, []).unwrap().tasks);
+        let env = [("CALENDAR__TASKS".to_string(), "off".to_string())];
+        assert!(!Config::from_parts(BASE, env).unwrap().tasks);
+        let bad = [("CALENDAR__TASKS".to_string(), "maybe".to_string())];
+        assert!(Config::from_parts(BASE, bad).is_err());
     }
 
     #[test]

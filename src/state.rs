@@ -21,6 +21,8 @@ pub struct Inner {
     pub location: Option<Location>,
     pub shortcuts: Vec<Shortcut>,
     pub secure_cookies: bool,
+    /// Whether tasks are enabled (`tasks` in the config).
+    pub tasks: bool,
     pub weather: Weather,
     /// The AI features; `None` when `[ai]` isn't configured.
     pub ai: Option<Ai>,
@@ -33,7 +35,8 @@ impl AppState {
             config.radicale.username.clone(),
             config.radicale.password.clone(),
         )
-        .context("creating CalDAV client")?;
+        .context("creating CalDAV client")?
+        .with_tasks(config.tasks);
         let oidc = Oidc::discover(&config.oidc, &config.public_url).await?;
         Ok(Self(Arc::new(Inner {
             caldav,
@@ -41,6 +44,7 @@ impl AppState {
             timezone: config.timezone,
             location: config.location,
             shortcuts: config.shortcuts.clone(),
+            tasks: config.tasks,
             secure_cookies: config.public_url.scheme() == "https",
             weather: Weather::new(config.location, config.timezone)?,
             ai: config.ai.as_ref().map(Ai::new).transpose()?,

@@ -9,6 +9,13 @@ public_url = "http://localhost:8080"
 # IANA time zone everything is shown and written in.
 timezone = "Pacific/Auckland"
 
+# Set to false to switch tasks off entirely: no task panel, task lists or task routes,
+# and the AI no longer sees or creates tasks. Needed for servers without task support.
+# tasks = true
+
+# Despite the name, this can be any CalDAV server. For iCloud use
+#   url = "https://caldav.icloud.com", username = your Apple ID email,
+#   password = an app-specific password (appleid.apple.com), and tasks = false.
 [radicale]
 url = "http://127.0.0.1:5232"
 username = "dev"
