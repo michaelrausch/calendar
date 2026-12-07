@@ -44,7 +44,9 @@ describe('drafts', () => {
 			etag: '"e"',
 			start: '2026-12-01T09:00:00',
 			end: '2026-12-01T09:30:00',
-			allDay: false
+			allDay: false,
+			repeat: '',
+			busy: true
 		});
 	});
 
